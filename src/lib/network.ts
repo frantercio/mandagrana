@@ -200,6 +200,50 @@ export interface IncomingEnvelope {
   plainText?: string;
 }
 
+function unwrapEnvelope(ev: Event, sk: Uint8Array): IncomingEnvelope | null {
+  try {
+    const rumor = nip59.unwrapEvent(ev, sk);
+    if (rumor.kind !== 14) return null;
+
+    let transfer: TransferPayload | undefined;
+    let chat: ChatPayload | undefined;
+    let plainText: string | undefined;
+
+    try {
+      const parsed = JSON.parse(rumor.content) as Record<string, unknown> | null;
+      if (
+        parsed &&
+        parsed.type === 'mandagrana.transfer.v1' &&
+        typeof parsed.token === 'string' &&
+        typeof parsed.transferId === 'string'
+      ) {
+        transfer = parsed as unknown as TransferPayload;
+      } else if (
+        parsed &&
+        parsed.type === 'mandagrana.chat.v1' &&
+        typeof parsed.text === 'string'
+      ) {
+        chat = parsed as unknown as ChatPayload;
+      } else {
+        plainText = rumor.content;
+      }
+    } catch {
+      plainText = rumor.content;
+    }
+
+    return {
+      id: rumor.id,
+      senderPk: rumor.pubkey,
+      createdAt: rumor.created_at,
+      transfer,
+      chat,
+      plainText,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchIncomingMessages(
   sk: Uint8Array,
   pk: string,
@@ -219,51 +263,44 @@ export async function fetchIncomingMessages(
   const out: IncomingEnvelope[] = [];
 
   for (const ev of events) {
-    try {
-      const rumor = nip59.unwrapEvent(ev, sk);
-      if (rumor.kind !== 14 || seen.has(rumor.id)) continue;
-      seen.add(rumor.id);
-
-      let transfer: TransferPayload | undefined;
-      let chat: ChatPayload | undefined;
-      let plainText: string | undefined;
-
-      try {
-        const parsed = JSON.parse(rumor.content) as Record<string, unknown> | null;
-        if (
-          parsed &&
-          parsed.type === 'mandagrana.transfer.v1' &&
-          typeof parsed.token === 'string' &&
-          typeof parsed.transferId === 'string'
-        ) {
-          transfer = parsed as unknown as TransferPayload;
-        } else if (
-          parsed &&
-          parsed.type === 'mandagrana.chat.v1' &&
-          typeof parsed.text === 'string'
-        ) {
-          chat = parsed as unknown as ChatPayload;
-        } else {
-          plainText = rumor.content;
-        }
-      } catch {
-        plainText = rumor.content;
-      }
-
-      out.push({
-        id: rumor.id,
-        senderPk: rumor.pubkey,
-        createdAt: rumor.created_at,
-        transfer,
-        chat,
-        plainText,
-      });
-    } catch {
-      // ignore events not meant for this account
-    }
+    const env = unwrapEnvelope(ev, sk);
+    if (!env || seen.has(env.id)) continue;
+    seen.add(env.id);
+    out.push(env);
   }
 
   return out.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function subscribeIncomingMessages(
+  sk: Uint8Array,
+  pk: string,
+  onEnvelope: (env: IncomingEnvelope) => void,
+): () => void {
+  const seen = new Set<string>();
+  const sub = pool.subscribeMany(
+    NETWORK_SERVERS,
+    {
+      kinds: [1059],
+      '#p': [pk],
+      since: Math.floor(Date.now() / 1000) - 3 * 86400,
+    },
+    {
+      onevent(ev) {
+        const env = unwrapEnvelope(ev, sk);
+        if (!env || seen.has(env.id)) return;
+        seen.add(env.id);
+        onEnvelope(env);
+      },
+    },
+  );
+  return () => {
+    try {
+      sub.close();
+    } catch {
+      // ignore close errors
+    }
+  };
 }
 
 export async function checkNetworkHealth(): Promise<boolean> {

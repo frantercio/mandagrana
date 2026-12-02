@@ -14,6 +14,8 @@ export const STORAGE_KEYS = {
   hideBalance: `${PREFIX}hideBalance`,
   appLock: `${PREFIX}appLock`,
   appLockAttempts: `${PREFIX}appLockAttempts`,
+  notifications: `${PREFIX}notifications`,
+  notificationSettings: `${PREFIX}notificationSettings`,
 };
 
 export function lsGet<T>(key: string, fallback: T): T {

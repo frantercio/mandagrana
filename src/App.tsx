@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Home, Send, User, Users, CheckCircle2 } from 'lucide-react';
+import { Bell, Home, Send, User, Users, CheckCircle2 } from 'lucide-react';
 import { AccountTab } from './components/AccountTab';
 import { ContactsTab } from './components/ContactsTab';
 import { DepositModal } from './components/DepositModal';
 import { GuideModal } from './components/GuideModal';
 import { HomeTab } from './components/HomeTab';
 import { LockScreen } from './components/LockScreen';
+import { NotificationsModal } from './components/NotificationsModal';
 import { Onboarding } from './components/Onboarding';
 import { PayExternalModal } from './components/PayExternalModal';
 import { PinSetupModal } from './components/PinSetupModal';
@@ -18,7 +19,16 @@ import {
   checkNetworkHealth,
   fetchIncomingMessages,
   fetchProfilesBatch,
+  subscribeIncomingMessages,
+  type IncomingEnvelope,
 } from './lib/network';
+import {
+  clearNotificationHistory,
+  dispatchAutoNotification,
+  getNotificationHistory,
+  markAllNotificationsRead,
+  requestNotificationPermission,
+} from './lib/notifications';
 import { lsGet, lsSet, STORAGE_KEYS } from './lib/storage';
 import {
   checkAndCreditDeposit,
@@ -29,6 +39,7 @@ import {
 } from './lib/wallet';
 import type {
   AccountIdentity,
+  AppNotificationItem,
   ChatEntry,
   Contact,
   PendingDeposit,
@@ -64,6 +75,10 @@ export default function App() {
   const [chatEntries, setChatEntries] = useState<ChatEntry[]>(() =>
     lsGet<ChatEntry[]>(STORAGE_KEYS.chatEntries, []),
   );
+  const [notifications, setNotifications] = useState<AppNotificationItem[]>(() =>
+    getNotificationHistory(),
+  );
+  const [showNotifications, setShowNotifications] = useState(false);
 
   const [syncingInbox, setSyncingInbox] = useState(false);
   const [toast, setToast] = useState<string>('');
@@ -123,13 +138,120 @@ export default function App() {
     });
   }, []);
 
+  const notifyAndToast = useCallback(
+    async (input: {
+      id?: string;
+      kind: 'money' | 'deposit' | 'chat' | 'info';
+      title: string;
+      body: string;
+      privateBody?: string;
+      toastText?: string;
+    }) => {
+      if (input.toastText) showNotice(input.toastText);
+      const updated = await dispatchAutoNotification(input);
+      setNotifications(updated);
+    },
+    [showNotice],
+  );
+
+  const processEnvelopes = useCallback(
+    async (envelopes: IncomingEnvelope[]) => {
+      if (!envelopes.length) return;
+      const processed = new Set(lsGet<string[]>(STORAGE_KEYS.processedIds, []));
+      const newEnvelopes = envelopes.filter((e) => !processed.has(e.id));
+      if (newEnvelopes.length === 0) return;
+
+      const senderPks = [...new Set(newEnvelopes.map((e) => e.senderPk))];
+      const profiles = await fetchProfilesBatch(senderPks);
+
+      for (const env of newEnvelopes) {
+        const sender = profiles.get(env.senderPk);
+        if (sender) saveContact(sender);
+        const senderName = sender?.name || 'Amigo da rede';
+
+        if (env.transfer) {
+          try {
+            const claimed = await claimDigitalMoney(env.transfer.token);
+            const brl = unitsToBrl(claimed.units, brlRate);
+            const brlStr = formatBrl(brl);
+            addTransaction({
+              id: env.transfer.transferId || env.id,
+              type: 'received',
+              status: 'confirmed',
+              amountUnits: claimed.units,
+              amountBrlSnapshot: brl,
+              counterpartyPk: env.senderPk,
+              counterpartyName: senderName,
+              memo: env.transfer.memo,
+              createdAt: env.createdAt,
+            });
+            addChatEntry({
+              id: env.id,
+              peerPk: env.senderPk,
+              direction: 'in',
+              text: env.transfer.memo || '',
+              amountUnits: claimed.units,
+              amountBrl: brl,
+              createdAt: env.createdAt,
+            });
+            await notifyAndToast({
+              id: `rx-${env.id}`,
+              kind: 'money',
+              title: `Você recebeu ${brlStr}!`,
+              body: `${senderName} te mandou ${brlStr}${env.transfer.memo ? ` — "${env.transfer.memo}"` : ''}`,
+              privateBody: `Você recebeu uma nova transferência de ${senderName}.`,
+              toastText: `Você recebeu ${brlStr} de ${senderName}!`,
+            });
+          } catch {
+            // token invalid, untrusted mint, or already claimed
+          }
+        } else if (env.chat) {
+          addChatEntry({
+            id: env.chat.msgId || env.id,
+            peerPk: env.senderPk,
+            direction: 'in',
+            text: env.chat.text,
+            createdAt: env.createdAt,
+          });
+          await notifyAndToast({
+            id: `chat-${env.id}`,
+            kind: 'chat',
+            title: `Recado de ${senderName}`,
+            body: env.chat.text.slice(0, 110),
+            privateBody: `Você recebeu uma nova mensagem privada.`,
+          });
+        } else if (env.plainText) {
+          addChatEntry({
+            id: env.id,
+            peerPk: env.senderPk,
+            direction: 'in',
+            text: env.plainText,
+            createdAt: env.createdAt,
+          });
+          await notifyAndToast({
+            id: `msg-${env.id}`,
+            kind: 'chat',
+            title: `Mensagem de ${senderName}`,
+            body: env.plainText.slice(0, 110),
+            privateBody: `Você recebeu uma nova mensagem privada.`,
+          });
+        }
+
+        processed.add(env.id);
+      }
+
+      lsSet(STORAGE_KEYS.processedIds, [...processed].slice(-5000));
+      refreshWalletSnapshot();
+    },
+    [brlRate, saveContact, addTransaction, addChatEntry, notifyAndToast, refreshWalletSnapshot],
+  );
+
   const syncInbox = useCallback(async () => {
     if (!identity || syncingRef.current) return;
     syncingRef.current = true;
     setSyncingInbox(true);
 
     try {
-      const processed = new Set(lsGet<string[]>(STORAGE_KEYS.processedIds, []));
       const lastSync = lsGet<number>(STORAGE_KEYS.lastInboxSync, 0);
       // NIP-59 outer gift-wrap timestamps can be jittered up to ~2 days in the past
       const sinceUnix = lastSync > 0 ? Math.max(0, lastSync - 3 * 86400) : undefined;
@@ -140,76 +262,14 @@ export default function App() {
       );
       setOnline(true);
       lsSet(STORAGE_KEYS.lastInboxSync, Math.floor(Date.now() / 1000));
-
-      const newEnvelopes = envelopes.filter((e) => !processed.has(e.id));
-      if (newEnvelopes.length > 0) {
-        const senderPks = [...new Set(newEnvelopes.map((e) => e.senderPk))];
-        const profiles = await fetchProfilesBatch(senderPks);
-
-        for (const env of newEnvelopes) {
-          const sender = profiles.get(env.senderPk);
-          if (sender) saveContact(sender);
-          const senderName = sender?.name || 'Amigo da rede';
-
-          if (env.transfer) {
-            try {
-              const claimed = await claimDigitalMoney(env.transfer.token);
-              const brl = unitsToBrl(claimed.units, brlRate);
-              addTransaction({
-                id: env.transfer.transferId || env.id,
-                type: 'received',
-                status: 'confirmed',
-                amountUnits: claimed.units,
-                amountBrlSnapshot: brl,
-                counterpartyPk: env.senderPk,
-                counterpartyName: senderName,
-                memo: env.transfer.memo,
-                createdAt: env.createdAt,
-              });
-              addChatEntry({
-                id: env.id,
-                peerPk: env.senderPk,
-                direction: 'in',
-                text: env.transfer.memo || '',
-                amountUnits: claimed.units,
-                amountBrl: brl,
-                createdAt: env.createdAt,
-              });
-              showNotice(`Você recebeu ${formatBrl(brl)} de ${senderName}!`);
-            } catch {
-              // token invalid, untrusted mint, or already claimed
-            }
-          } else if (env.chat) {
-            addChatEntry({
-              id: env.chat.msgId || env.id,
-              peerPk: env.senderPk,
-              direction: 'in',
-              text: env.chat.text,
-              createdAt: env.createdAt,
-            });
-          } else if (env.plainText) {
-            addChatEntry({
-              id: env.id,
-              peerPk: env.senderPk,
-              direction: 'in',
-              text: env.plainText,
-              createdAt: env.createdAt,
-            });
-          }
-
-          processed.add(env.id);
-        }
-
-        lsSet(STORAGE_KEYS.processedIds, [...processed].slice(-5000));
-        refreshWalletSnapshot();
-      }
+      await processEnvelopes(envelopes);
     } catch {
       // ignore transient network failures
     } finally {
       syncingRef.current = false;
       setSyncingInbox(false);
     }
-  }, [identity, brlRate, saveContact, addTransaction, addChatEntry, showNotice, refreshWalletSnapshot]);
+  }, [identity, processEnvelopes]);
 
   // Check URL params (?para=...&valor=...&msg=...) once logged in
   useEffect(() => {
@@ -230,49 +290,90 @@ export default function App() {
     }
   }, [identity]);
 
-  // Initial rate + health + pending deposits + outbound recovery + inbox polling
+  // Initial rate + health
   useEffect(() => {
     void refreshBrlRate().then(setBrlRate);
     void checkNetworkHealth().then(setOnline);
   }, []);
 
+  // Real-time live subscription + periodic sync + pending deposit/outbound recovery
   useEffect(() => {
     if (!identity) return;
     void syncInbox();
 
     void recoverPendingOutboundTransfers().then((recovered) => {
       if (recovered > 0) {
+        const brlStr = formatBrl(unitsToBrl(recovered, brlRate));
         refreshWalletSnapshot();
-        showNotice(`Transferência interrompida recuperada: ${formatBrl(unitsToBrl(recovered, brlRate))} voltou ao seu saldo.`);
+        void notifyAndToast({
+          kind: 'info',
+          title: 'Valor devolvido ao saldo',
+          body: `${brlStr} de uma transferência não enviada voltou para a sua conta.`,
+          privateBody: 'Um valor não enviado voltou para o seu saldo.',
+          toastText: `Transferência interrompida recuperada: ${brlStr} voltou ao seu saldo.`,
+        });
       }
     });
 
-    // Check any pending deposits in background
-    const pending = getPendingDeposits();
-    for (const dep of pending) {
-      void checkAndCreditDeposit(dep).then((res) => {
-        if (res.status === 'paid') {
-          const brl = unitsToBrl(res.unitsCredited, brlRate);
-          addTransaction({
-            id: `dep-${dep.quoteId}`,
-            type: 'deposit',
-            status: 'confirmed',
-            amountUnits: res.unitsCredited,
-            amountBrlSnapshot: brl,
-            createdAt: Math.floor(Date.now() / 1000),
-          });
-          refreshWalletSnapshot();
-          showNotice(`Depósito de ${formatBrl(brl)} confirmado!`);
-        } else if (res.status === 'already_credited') {
-          refreshWalletSnapshot();
-        }
-      }).catch(() => undefined);
-    }
+    const checkPendingDepositsNow = () => {
+      const pending = getPendingDeposits();
+      for (const dep of pending) {
+        void checkAndCreditDeposit(dep)
+          .then((res) => {
+            if (res.status === 'paid') {
+              const brl = unitsToBrl(res.unitsCredited, brlRate);
+              const brlStr = formatBrl(brl);
+              addTransaction({
+                id: `dep-${dep.quoteId}`,
+                type: 'deposit',
+                status: 'confirmed',
+                amountUnits: res.unitsCredited,
+                amountBrlSnapshot: brl,
+                createdAt: Math.floor(Date.now() / 1000),
+              });
+              refreshWalletSnapshot();
+              void notifyAndToast({
+                id: `dep-${dep.quoteId}`,
+                kind: 'deposit',
+                title: 'Depósito confirmado!',
+                body: `${brlStr} já está disponível no seu saldo.`,
+                privateBody: 'Seu depósito foi confirmado e já está disponível.',
+                toastText: `Depósito de ${brlStr} confirmado!`,
+              });
+            } else if (res.status === 'already_credited') {
+              refreshWalletSnapshot();
+            }
+          })
+          .catch(() => undefined);
+      }
+    };
 
-    const interval = window.setInterval(() => {
+    checkPendingDepositsNow();
+
+    const stopLiveSub = subscribeIncomingMessages(
+      skBytesFromIdentity(identity),
+      identity.pk,
+      (env) => {
+        setOnline(true);
+        void processEnvelopes([env]);
+      },
+    );
+
+    const inboxTimer = window.setInterval(() => {
       void syncInbox();
     }, 15000);
-    return () => window.clearInterval(interval);
+
+    const depositTimer = window.setInterval(() => {
+      if (getPendingDeposits().length > 0) {
+        checkPendingDepositsNow();
+      }
+    }, 5000);
+
+    return () => {
+      stopLiveSub();
+      window.clearInterval(inboxTimer);
+      window.clearInterval(depositTimer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity?.pk]);
 
@@ -302,6 +403,7 @@ export default function App() {
     setTransactions([]);
     setChatEntries([]);
     setPendingDeposits([]);
+    setNotifications([]);
     setBalanceUnits(0);
     setTab('home');
   }
@@ -313,6 +415,7 @@ export default function App() {
           setIdentity(newId);
           setProfile(newProf);
           refreshWalletSnapshot();
+          void requestNotificationPermission().catch(() => undefined);
           if (!getAppLockConfig()) {
             setShowFirstPinSetup(true);
           }
@@ -337,6 +440,8 @@ export default function App() {
     lsSet(STORAGE_KEYS.hideBalance, next);
   }
 
+  const unreadNotifs = notifications.filter((n) => !n.read).length;
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -344,9 +449,23 @@ export default function App() {
           <span className="brand-mark">$</span>
           <span>MandaGrana</span>
         </div>
-        <div className="status-pill">
-          <span className={`status-dot ${online ? 'online' : 'connecting'}`} />
-          <span>{online ? 'Online' : 'Conectando...'}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="status-pill">
+            <span className={`status-dot ${online ? 'online' : 'connecting'}`} />
+            <span>{online ? 'Online' : 'Conectando...'}</span>
+          </div>
+          <button
+            type="button"
+            className="notif-btn"
+            onClick={() => setShowNotifications(true)}
+            aria-label="Notificações"
+            title="Avisos e Notificações"
+          >
+            <Bell size={18} />
+            {unreadNotifs > 0 && (
+              <span className="notif-badge">{unreadNotifs > 9 ? '9+' : unreadNotifs}</span>
+            )}
+          </button>
         </div>
       </header>
 
@@ -502,6 +621,13 @@ export default function App() {
               createdAt: Math.floor(Date.now() / 1000),
             });
             refreshWalletSnapshot();
+            const brlStr = formatBrl(brl);
+            void notifyAndToast({
+              kind: 'deposit',
+              title: 'Depósito confirmado!',
+              body: `${brlStr} já está disponível no seu saldo.`,
+              privateBody: 'Seu depósito foi confirmado e já está disponível.',
+            });
           }}
         />
       )}
@@ -549,6 +675,25 @@ export default function App() {
       )}
 
       {showGuide && <GuideModal onClose={() => setShowGuide(false)} />}
+
+      {showNotifications && (
+        <NotificationsModal
+          items={notifications}
+          onMarkAllRead={() => setNotifications(markAllNotificationsRead())}
+          onClearAll={() => setNotifications(clearNotificationHistory())}
+          onEnableSystemNotifications={() => {
+            void notifyAndToast({
+              kind: 'info',
+              title: 'Avisos ativos no MandaGrana!',
+              body: 'Tudo certo! Você receberá alertas na hora quando cair dinheiro.',
+            });
+          }}
+          onClose={() => {
+            setNotifications(markAllNotificationsRead());
+            setShowNotifications(false);
+          }}
+        />
+      )}
 
       {showFirstPinSetup && (
         <PinSetupModal

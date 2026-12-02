@@ -79,3 +79,19 @@ export interface ChatPayload {
   msgId: string;
   text: string;
 }
+
+export interface AppNotificationItem {
+  id: string;
+  kind: 'money' | 'deposit' | 'chat' | 'info';
+  title: string;
+  body: string;
+  createdAt: number;
+  read: boolean;
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  notifyMoney: boolean;
+  notifyChat: boolean;
+  showAmountInAlert: boolean;
+}

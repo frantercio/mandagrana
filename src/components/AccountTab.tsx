@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Check,
   Copy,
   Download,
@@ -23,8 +24,15 @@ import {
 } from '../lib/appLock';
 import { getRecoverySecret, skBytesFromIdentity } from '../lib/identity';
 import { publishMyProfile } from '../lib/network';
+import {
+  dispatchAutoNotification,
+  getNotificationPermissionState,
+  getNotificationSettings,
+  requestNotificationPermission,
+  saveNotificationSettings,
+} from '../lib/notifications';
 import { clearAllLocalData, exportEncryptedBackup, importBackupFile, isEncryptedBackup } from '../lib/storage';
-import type { AccountIdentity, UserProfile } from '../types';
+import type { AccountIdentity, NotificationSettings, UserProfile } from '../types';
 import { Avatar } from './Avatar';
 import { PinSetupModal } from './PinSetupModal';
 
@@ -63,8 +71,17 @@ export function AccountTab({
   const [showPinSetup, setShowPinSetup] = useState(false);
   const [lockMsg, setLockMsg] = useState('');
 
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(() =>
+    getNotificationSettings(),
+  );
+  const [notifPerm, setNotifPerm] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>(
+    'prompt',
+  );
+  const [notifMsg, setNotifMsg] = useState('');
+
   useEffect(() => {
     void getBiometryCapability().then(setBioCap);
+    void getNotificationPermissionState().then(setNotifPerm);
   }, []);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -453,6 +470,149 @@ export function AccountTab({
             </div>
           </div>
         )}
+      </div>
+
+      <div className="card">
+        <div className="section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Bell size={17} />
+            Notificações automáticas
+          </span>
+          <span
+            className="muted"
+            style={{
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              color: notifSettings.enabled && notifPerm === 'granted' ? 'var(--primary-dark)' : undefined,
+            }}
+          >
+            {notifPerm === 'granted' && notifSettings.enabled ? 'No celular' : 'No app'}
+          </span>
+        </div>
+
+        <p className="muted" style={{ marginTop: 0 }}>
+          Receba avisos na hora quando cair dinheiro, confirmar depósito ou chegar um recado.
+        </p>
+
+        {notifMsg && (
+          <div className="alert alert-success" style={{ marginBottom: 10 }}>
+            <span>{notifMsg}</span>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: 10,
+              borderRadius: 12,
+              background: 'var(--surface-muted)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+              Avisar quando cair dinheiro ou depósito
+            </span>
+            <input
+              type="checkbox"
+              checked={notifSettings.notifyMoney}
+              onChange={(e) => {
+                const next = { ...notifSettings, notifyMoney: e.target.checked };
+                setNotifSettings(next);
+                saveNotificationSettings(next);
+              }}
+              style={{ width: 19, height: 19, accentColor: '#00a86b' }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: 10,
+              borderRadius: 12,
+              background: 'var(--surface-muted)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+              Avisar quando chegar recado privado
+            </span>
+            <input
+              type="checkbox"
+              checked={notifSettings.notifyChat}
+              onChange={(e) => {
+                const next = { ...notifSettings, notifyChat: e.target.checked };
+                setNotifSettings(next);
+                saveNotificationSettings(next);
+              }}
+              style={{ width: 19, height: 19, accentColor: '#00a86b' }}
+            />
+          </label>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: 10,
+              borderRadius: 12,
+              background: 'var(--surface-muted)',
+              border: '1px solid var(--border)',
+              cursor: 'pointer',
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: '0.86rem' }}>
+              Mostrar valores (R$) na tela bloqueada
+            </span>
+            <input
+              type="checkbox"
+              checked={notifSettings.showAmountInAlert}
+              onChange={(e) => {
+                const next = { ...notifSettings, showAmountInAlert: e.target.checked };
+                setNotifSettings(next);
+                saveNotificationSettings(next);
+              }}
+              style={{ width: 19, height: 19, accentColor: '#00a86b' }}
+            />
+          </label>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-full"
+          onClick={async () => {
+            setNotifMsg('');
+            const res = await requestNotificationPermission();
+            setNotifPerm(res);
+            const next = { ...notifSettings, enabled: true };
+            setNotifSettings(next);
+            saveNotificationSettings(next);
+            await dispatchAutoNotification({
+              kind: 'info',
+              title: 'Avisos ativos no MandaGrana!',
+              body: 'Tudo certo! Você será avisado na hora quando receber dinheiro.',
+            });
+            setNotifMsg(
+              res === 'granted'
+                ? 'Notificação de teste enviada! Avisos ativos na barra do celular.'
+                : 'Avisos no app ativos (permissão do sistema não liberada).',
+            );
+          }}
+        >
+          <Bell size={17} />
+          {notifPerm === 'granted'
+            ? 'Enviar notificação de teste'
+            : 'Ativar avisos no celular e testar'}
+        </button>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
