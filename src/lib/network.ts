@@ -1,0 +1,276 @@
+import { finalizeEvent, nip17, nip59, SimplePool } from 'nostr-tools';
+import type { Event } from 'nostr-tools';
+import type { ChatPayload, Contact, TransferPayload, UserProfile } from '../types';
+import { encodeAccountCode } from './identity';
+
+const NETWORK_SERVERS = [
+  'wss://relay.damus.io',
+  'wss://nos.lol',
+  'wss://relay.primal.net',
+  'wss://nostr.wine',
+];
+
+export const pool = new SimplePool();
+
+const profileCache = new Map<string, Contact>();
+
+async function publishEvent(event: Event): Promise<void> {
+  const results = await Promise.allSettled(pool.publish(NETWORK_SERVERS, event));
+  const ok = results.filter((r) => r.status === 'fulfilled').length;
+  if (ok === 0) {
+    throw new Error('Sem conexão com a rede no momento. Verifique sua internet e tente de novo.');
+  }
+}
+
+export async function publishMyProfile(
+  sk: Uint8Array,
+  profile: UserProfile,
+): Promise<void> {
+  const metadata: Record<string, string> = {
+    name: profile.name.trim(),
+    display_name: profile.name.trim(),
+  };
+  if (profile.about?.trim()) metadata.about = profile.about.trim();
+  if (profile.picture?.trim()) metadata.picture = profile.picture.trim();
+  if (profile.externalHandle?.trim()) metadata.lud16 = profile.externalHandle.trim();
+
+  const ev = finalizeEvent(
+    {
+      kind: 0,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [],
+      content: JSON.stringify(metadata),
+    },
+    sk,
+  );
+  await publishEvent(ev);
+}
+
+function sanitizeHttpsImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'https:') return undefined;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal') ||
+      /^(127\.|10\.|192\.168\.|169\.254\.)/.test(h)
+    ) {
+      return undefined;
+    }
+    return u.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function parseProfileEvent(ev: Event): Contact | null {
+  if (ev.kind !== 0) return null;
+  try {
+    const raw = JSON.parse(ev.content) as Record<string, unknown>;
+    const name =
+      (typeof raw.display_name === 'string' && raw.display_name.trim()) ||
+      (typeof raw.name === 'string' && raw.name.trim()) ||
+      'Usuário da rede';
+    const picture = sanitizeHttpsImageUrl(raw.picture);
+    const externalHandle = typeof raw.lud16 === 'string' ? raw.lud16.trim() : undefined;
+    return {
+      pk: ev.pubkey,
+      accountCode: encodeAccountCode(ev.pubkey),
+      name,
+      picture,
+      externalHandle: externalHandle || undefined,
+      addedAt: ev.created_at * 1000,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchContactProfile(pk: string): Promise<Contact> {
+  const cached = profileCache.get(pk);
+  if (cached) return cached;
+
+  const events = await pool.querySync(
+    NETWORK_SERVERS,
+    { kinds: [0], authors: [pk], limit: 5 },
+    { maxWait: 4500 },
+  );
+  const latest = [...events].sort((a, b) => b.created_at - a.created_at)[0];
+  const parsed = latest ? parseProfileEvent(latest) : null;
+  const contact: Contact = parsed ?? {
+    pk,
+    accountCode: encodeAccountCode(pk),
+    name: `Conta ${encodeAccountCode(pk).slice(0, 10)}`,
+    addedAt: Date.now(),
+  };
+  profileCache.set(pk, contact);
+  return contact;
+}
+
+export async function fetchProfilesBatch(pks: string[]): Promise<Map<string, Contact>> {
+  const result = new Map<string, Contact>();
+  const missing: string[] = [];
+  for (const pk of pks) {
+    const cached = profileCache.get(pk);
+    if (cached) result.set(pk, cached);
+    else missing.push(pk);
+  }
+  if (missing.length > 0) {
+    try {
+      const events = await pool.querySync(
+        NETWORK_SERVERS,
+        { kinds: [0], authors: missing, limit: missing.length * 2 },
+        { maxWait: 5000 },
+      );
+      const best = new Map<string, Event>();
+      for (const ev of events) {
+        const prev = best.get(ev.pubkey);
+        if (!prev || prev.created_at < ev.created_at) best.set(ev.pubkey, ev);
+      }
+      for (const [pk, ev] of best.entries()) {
+        const parsed = parseProfileEvent(ev);
+        if (parsed) {
+          profileCache.set(pk, parsed);
+          result.set(pk, parsed);
+        }
+      }
+    } catch {
+      // ignore network error in batch fetch
+    }
+  }
+  return result;
+}
+
+export async function searchPeopleOnNetwork(query: string): Promise<Contact[]> {
+  const q = query.trim().toLowerCase();
+  const events = await pool.querySync(
+    NETWORK_SERVERS,
+    { kinds: [0], limit: 80 },
+    { maxWait: 4500 },
+  );
+  const latestByPk = new Map<string, Event>();
+  for (const ev of events) {
+    const prev = latestByPk.get(ev.pubkey);
+    if (!prev || prev.created_at < ev.created_at) latestByPk.set(ev.pubkey, ev);
+  }
+  const contacts: Contact[] = [];
+  for (const ev of latestByPk.values()) {
+    const parsed = parseProfileEvent(ev);
+    if (!parsed) continue;
+    profileCache.set(parsed.pk, parsed);
+    if (
+      !q ||
+      parsed.name.toLowerCase().includes(q) ||
+      (parsed.externalHandle && parsed.externalHandle.toLowerCase().includes(q)) ||
+      parsed.accountCode.toLowerCase().includes(q)
+    ) {
+      contacts.push(parsed);
+    }
+  }
+  return contacts.slice(0, 20);
+}
+
+export async function sendEncryptedTransfer(
+  sk: Uint8Array,
+  recipientPk: string,
+  payload: TransferPayload,
+): Promise<void> {
+  const wrap = nip17.wrapEvent(sk, { publicKey: recipientPk }, JSON.stringify(payload));
+  await publishEvent(wrap);
+}
+
+export async function sendEncryptedChat(
+  sk: Uint8Array,
+  recipientPk: string,
+  payload: ChatPayload,
+): Promise<void> {
+  const wrap = nip17.wrapEvent(sk, { publicKey: recipientPk }, JSON.stringify(payload));
+  await publishEvent(wrap);
+}
+
+export interface IncomingEnvelope {
+  id: string;
+  senderPk: string;
+  createdAt: number;
+  transfer?: TransferPayload;
+  chat?: ChatPayload;
+  plainText?: string;
+}
+
+export async function fetchIncomingMessages(
+  sk: Uint8Array,
+  pk: string,
+  sinceUnix?: number,
+): Promise<IncomingEnvelope[]> {
+  const filter: { kinds: number[]; '#p': string[]; limit: number; since?: number } = {
+    kinds: [1059],
+    '#p': [pk],
+    limit: 250,
+  };
+  if (sinceUnix && sinceUnix > 0) {
+    filter.since = sinceUnix;
+  }
+  const events = await pool.querySync(NETWORK_SERVERS, filter, { maxWait: 6000 });
+
+  const seen = new Set<string>();
+  const out: IncomingEnvelope[] = [];
+
+  for (const ev of events) {
+    try {
+      const rumor = nip59.unwrapEvent(ev, sk);
+      if (rumor.kind !== 14 || seen.has(rumor.id)) continue;
+      seen.add(rumor.id);
+
+      let transfer: TransferPayload | undefined;
+      let chat: ChatPayload | undefined;
+      let plainText: string | undefined;
+
+      try {
+        const parsed = JSON.parse(rumor.content) as Record<string, unknown> | null;
+        if (
+          parsed &&
+          parsed.type === 'mandagrana.transfer.v1' &&
+          typeof parsed.token === 'string' &&
+          typeof parsed.transferId === 'string'
+        ) {
+          transfer = parsed as unknown as TransferPayload;
+        } else if (
+          parsed &&
+          parsed.type === 'mandagrana.chat.v1' &&
+          typeof parsed.text === 'string'
+        ) {
+          chat = parsed as unknown as ChatPayload;
+        } else {
+          plainText = rumor.content;
+        }
+      } catch {
+        plainText = rumor.content;
+      }
+
+      out.push({
+        id: rumor.id,
+        senderPk: rumor.pubkey,
+        createdAt: rumor.created_at,
+        transfer,
+        chat,
+        plainText,
+      });
+    } catch {
+      // ignore events not meant for this account
+    }
+  }
+
+  return out.sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function checkNetworkHealth(): Promise<boolean> {
+  try {
+    await pool.querySync(NETWORK_SERVERS.slice(0, 2), { kinds: [0], limit: 1 }, { maxWait: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}

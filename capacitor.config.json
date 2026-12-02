@@ -1,0 +1,19 @@
+{
+  "appId": "com.mandagrana.app",
+  "appName": "MandaGrana",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "minWebViewVersion": 60
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#00a86b",
+      "showSpinner": false
+    }
+  }
+}

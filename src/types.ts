@@ -1,0 +1,81 @@
+export interface UserProfile {
+  name: string;
+  about?: string;
+  picture?: string;
+  externalHandle?: string; // saved as lud16 under the hood
+}
+
+export interface AccountIdentity {
+  skHex: string;
+  pk: string;
+  accountCode: string; // npub under the hood
+}
+
+export interface Contact {
+  pk: string;
+  accountCode: string;
+  name: string;
+  picture?: string;
+  externalHandle?: string;
+  addedAt: number;
+}
+
+export type TransactionType = 'received' | 'sent' | 'deposit' | 'withdrawal';
+export type TransactionStatus = 'confirmed' | 'pending' | 'failed';
+
+export interface TransactionRecord {
+  id: string;
+  type: TransactionType;
+  status: TransactionStatus;
+  amountUnits: number; // internal sat units
+  amountBrlSnapshot: number;
+  counterpartyPk?: string;
+  counterpartyName?: string;
+  memo?: string;
+  createdAt: number;
+  feeUnits?: number;
+}
+
+export interface PendingDeposit {
+  quoteId: string;
+  mintUrl: string;
+  paymentCode: string;
+  amountUnits: number;
+  amountBrl: number;
+  createdAt: number;
+  expiresAt: number | null;
+}
+
+export interface PendingOutboundTransfer {
+  id: string;
+  token: string;
+  amountUnits: number;
+  recipientPk?: string;
+  recipientName: string;
+  createdAt: number;
+}
+
+export interface ChatEntry {
+  id: string;
+  peerPk: string;
+  direction: 'in' | 'out';
+  text: string;
+  amountUnits?: number;
+  amountBrl?: number;
+  createdAt: number;
+}
+
+export interface TransferPayload {
+  type: 'mandagrana.transfer.v1';
+  transferId: string;
+  amountUnits: number;
+  brlHint?: number;
+  memo?: string;
+  token: string;
+}
+
+export interface ChatPayload {
+  type: 'mandagrana.chat.v1';
+  msgId: string;
+  text: string;
+}

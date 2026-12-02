@@ -1,0 +1,247 @@
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Clock,
+  Eye,
+  EyeOff,
+  HelpCircle,
+  PlusCircle,
+  QrCode,
+  RefreshCw,
+  ScanLine,
+  Send,
+} from 'lucide-react';
+import { formatBrl, formatDateTime, unitsToBrl } from '../lib/currency';
+import type { PendingDeposit, TransactionRecord } from '../types';
+
+interface HomeTabProps {
+  balanceUnits: number;
+  brlRate: number;
+  hideBalance: boolean;
+  onToggleHideBalance: () => void;
+  pendingDeposits: PendingDeposit[];
+  transactions: TransactionRecord[];
+  syncingInbox: boolean;
+  onSyncNow: () => void;
+  onGoTransfer: () => void;
+  onOpenDeposit: () => void;
+  onOpenReceive: () => void;
+  onOpenPayExternal: () => void;
+  onCheckPendingDeposit: (deposit: PendingDeposit) => void;
+  onOpenGuide: () => void;
+}
+
+export function HomeTab({
+  balanceUnits,
+  brlRate,
+  hideBalance,
+  onToggleHideBalance,
+  pendingDeposits,
+  transactions,
+  syncingInbox,
+  onSyncNow,
+  onGoTransfer,
+  onOpenDeposit,
+  onOpenReceive,
+  onOpenPayExternal,
+  onCheckPendingDeposit,
+  onOpenGuide,
+}: HomeTabProps) {
+  const balanceBrl = unitsToBrl(balanceUnits, brlRate);
+
+  function txTitle(tx: TransactionRecord): string {
+    switch (tx.type) {
+      case 'received':
+        return tx.counterpartyName ? `Recebido de ${tx.counterpartyName}` : 'Dinheiro recebido';
+      case 'sent':
+        return tx.counterpartyName ? `Enviado para ${tx.counterpartyName}` : 'Transferência enviada';
+      case 'deposit':
+        return 'Depósito na conta';
+      case 'withdrawal':
+        return tx.counterpartyName ? `Pago para ${tx.counterpartyName}` : 'Pagamento de código QR';
+    }
+  }
+
+  return (
+    <>
+      <div className="balance-card">
+        <div className="balance-header">
+          <span>Seu saldo disponível</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="icon-btn-ghost"
+              onClick={onSyncNow}
+              title="Verificar novos recebimentos"
+            >
+              <RefreshCw size={15} className={syncingInbox ? 'spin' : ''} />
+              {syncingInbox ? 'Buscando...' : 'Atualizar'}
+            </button>
+            <button
+              type="button"
+              className="icon-btn-ghost"
+              onClick={onToggleHideBalance}
+              aria-label={hideBalance ? 'Mostrar saldo' : 'Esconder saldo'}
+            >
+              {hideBalance ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+          </div>
+        </div>
+
+        <div className="balance-value">
+          {hideBalance ? 'R$ •••••' : formatBrl(balanceBrl)}
+        </div>
+        <div className="balance-sub">
+          Pronto para transferir na hora, sem taxa entre amigos.
+        </div>
+      </div>
+
+      <div className="quick-actions">
+        <button type="button" className="action-tile" onClick={onGoTransfer}>
+          <span className="action-icon">
+            <Send size={20} />
+          </span>
+          <span>Transferir</span>
+        </button>
+
+        <button type="button" className="action-tile" onClick={onOpenDeposit}>
+          <span className="action-icon">
+            <PlusCircle size={20} />
+          </span>
+          <span>Depositar</span>
+        </button>
+
+        <button type="button" className="action-tile" onClick={onOpenReceive}>
+          <span className="action-icon">
+            <QrCode size={20} />
+          </span>
+          <span>Cobrar</span>
+        </button>
+
+        <button type="button" className="action-tile" onClick={onOpenPayExternal}>
+          <span className="action-icon">
+            <ScanLine size={20} />
+          </span>
+          <span>Pagar QR</span>
+        </button>
+      </div>
+
+      {pendingDeposits.length > 0 && (
+        <div className="card" style={{ borderColor: '#f59e0b', background: '#fffbeb' }}>
+          <div className="section-title" style={{ color: '#92400e', marginBottom: 8 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Clock size={16} />
+              Depósito aguardando pagamento
+            </span>
+          </div>
+          {pendingDeposits.map((dep) => (
+            <div
+              key={dep.quoteId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                paddingTop: 6,
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+                  {formatBrl(dep.amountBrl)}
+                </div>
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  Criado em {formatDateTime(dep.createdAt)}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => onCheckPendingDeposit(dep)}
+              >
+                Verificar agora
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="section-title">
+          <span>Últimas movimentações</span>
+          <span className="muted" style={{ fontWeight: 500, fontSize: '0.8rem' }}>
+            {transactions.length} {transactions.length === 1 ? 'registro' : 'registros'}
+          </span>
+        </div>
+
+        {transactions.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '18px 8px' }}>
+            <p className="muted" style={{ margin: '0 0 12px' }}>
+              Você ainda não fez nenhuma movimentação.
+            </p>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenDeposit}>
+              Fazer primeiro depósito
+            </button>
+          </div>
+        ) : (
+          <div className="tx-list">
+            {transactions.slice(0, 15).map((tx) => {
+              const isIncoming = tx.type === 'received' || tx.type === 'deposit';
+              const brl = unitsToBrl(tx.amountUnits, brlRate);
+              return (
+                <div key={tx.id} className="tx-row">
+                  <div className="tx-left">
+                    <div className={`tx-badge ${isIncoming ? 'in' : 'out'}`}>
+                      {isIncoming ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="tx-title">{txTitle(tx)}</div>
+                      <div className="tx-sub">
+                        {formatDateTime(tx.createdAt)}
+                        {tx.memo ? ` • ${tx.memo}` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div className={`tx-amount ${isIncoming ? 'in' : ''}`}>
+                    {isIncoming ? '+' : '-'} {formatBrl(brl)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <button
+        type="button"
+        className="card"
+        onClick={onOpenGuide}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          cursor: 'pointer',
+          textAlign: 'left',
+          width: '100%',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="action-icon" style={{ borderRadius: 12 }}>
+            <HelpCircle size={20} />
+          </div>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: '0.93rem' }}>
+              Como funciona sem banco no meio?
+            </div>
+            <div className="muted" style={{ fontSize: '0.8rem' }}>
+              Explicação rápida e direta, sem palavras difíceis.
+            </div>
+          </div>
+        </div>
+        <span style={{ color: 'var(--primary-dark)', fontWeight: 700, fontSize: '0.85rem' }}>
+          Ver
+        </span>
+      </button>
+    </>
+  );
+}
