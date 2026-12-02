@@ -1,7 +1,14 @@
 import { finalizeEvent, nip17, nip59, SimplePool } from 'nostr-tools';
 import type { Event } from 'nostr-tools';
-import type { ChatPayload, Contact, TransferPayload, UserProfile } from '../types';
+import type {
+  ChatPayload,
+  Contact,
+  PixDepositRequestPayload,
+  TransferPayload,
+  UserProfile,
+} from '../types';
 import { encodeAccountCode } from './identity';
+import { normalizePixKey } from './pix';
 
 const NETWORK_SERVERS = [
   'wss://relay.damus.io',
@@ -26,13 +33,19 @@ export async function publishMyProfile(
   sk: Uint8Array,
   profile: UserProfile,
 ): Promise<void> {
-  const metadata: Record<string, string> = {
+  const metadata: Record<string, string | boolean> = {
     name: profile.name.trim(),
     display_name: profile.name.trim(),
   };
   if (profile.about?.trim()) metadata.about = profile.about.trim();
   if (profile.picture?.trim()) metadata.picture = profile.picture.trim();
   if (profile.externalHandle?.trim()) metadata.lud16 = profile.externalHandle.trim();
+  if (profile.pixKey?.trim()) {
+    metadata.mandagrana_pix = profile.pixKey.trim();
+    if (profile.acceptsPixExchange) {
+      metadata.mandagrana_pix_ok = true;
+    }
+  }
 
   const ev = finalizeEvent(
     {
@@ -66,6 +79,15 @@ function sanitizeHttpsImageUrl(raw: unknown): string | undefined {
   }
 }
 
+function sanitizePixKeyField(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    return normalizePixKey(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 function parseProfileEvent(ev: Event): Contact | null {
   if (ev.kind !== 0) return null;
   try {
@@ -76,12 +98,16 @@ function parseProfileEvent(ev: Event): Contact | null {
       'Usuário da rede';
     const picture = sanitizeHttpsImageUrl(raw.picture);
     const externalHandle = typeof raw.lud16 === 'string' ? raw.lud16.trim() : undefined;
+    const pixKey = sanitizePixKeyField(raw.mandagrana_pix);
+    const acceptsPixExchange = Boolean(pixKey && raw.mandagrana_pix_ok === true);
     return {
       pk: ev.pubkey,
       accountCode: encodeAccountCode(ev.pubkey),
       name,
       picture,
       externalHandle: externalHandle || undefined,
+      pixKey,
+      acceptsPixExchange,
       addedAt: ev.created_at * 1000,
     };
   } catch {
@@ -173,6 +199,29 @@ export async function searchPeopleOnNetwork(query: string): Promise<Contact[]> {
   return contacts.slice(0, 20);
 }
 
+export async function searchPixExchangers(): Promise<Contact[]> {
+  const events = await pool.querySync(
+    NETWORK_SERVERS,
+    { kinds: [0], limit: 120 },
+    { maxWait: 4500 },
+  );
+  const latestByPk = new Map<string, Event>();
+  for (const ev of events) {
+    const prev = latestByPk.get(ev.pubkey);
+    if (!prev || prev.created_at < ev.created_at) latestByPk.set(ev.pubkey, ev);
+  }
+  const exchangers: Contact[] = [];
+  for (const ev of latestByPk.values()) {
+    const parsed = parseProfileEvent(ev);
+    if (!parsed) continue;
+    profileCache.set(parsed.pk, parsed);
+    if (parsed.acceptsPixExchange && parsed.pixKey) {
+      exchangers.push(parsed);
+    }
+  }
+  return exchangers.slice(0, 20);
+}
+
 export async function sendEncryptedTransfer(
   sk: Uint8Array,
   recipientPk: string,
@@ -191,12 +240,22 @@ export async function sendEncryptedChat(
   await publishEvent(wrap);
 }
 
+export async function sendPixDepositRequest(
+  sk: Uint8Array,
+  recipientPk: string,
+  payload: PixDepositRequestPayload,
+): Promise<void> {
+  const wrap = nip17.wrapEvent(sk, { publicKey: recipientPk }, JSON.stringify(payload));
+  await publishEvent(wrap);
+}
+
 export interface IncomingEnvelope {
   id: string;
   senderPk: string;
   createdAt: number;
   transfer?: TransferPayload;
   chat?: ChatPayload;
+  pixDeposit?: PixDepositRequestPayload;
   plainText?: string;
 }
 
@@ -207,6 +266,7 @@ function unwrapEnvelope(ev: Event, sk: Uint8Array): IncomingEnvelope | null {
 
     let transfer: TransferPayload | undefined;
     let chat: ChatPayload | undefined;
+    let pixDeposit: PixDepositRequestPayload | undefined;
     let plainText: string | undefined;
 
     try {
@@ -224,6 +284,16 @@ function unwrapEnvelope(ev: Event, sk: Uint8Array): IncomingEnvelope | null {
         typeof parsed.text === 'string'
       ) {
         chat = parsed as unknown as ChatPayload;
+      } else if (
+        parsed &&
+        parsed.type === 'mandagrana.pix_deposit.v1' &&
+        typeof parsed.requestId === 'string' &&
+        typeof parsed.txid === 'string' &&
+        typeof parsed.amountBrl === 'number' &&
+        typeof parsed.amountUnits === 'number' &&
+        typeof parsed.pixKeyUsed === 'string'
+      ) {
+        pixDeposit = parsed as unknown as PixDepositRequestPayload;
       } else {
         plainText = rumor.content;
       }
@@ -237,6 +307,7 @@ function unwrapEnvelope(ev: Event, sk: Uint8Array): IncomingEnvelope | null {
       createdAt: rumor.created_at,
       transfer,
       chat,
+      pixDeposit,
       plainText,
     };
   } catch {

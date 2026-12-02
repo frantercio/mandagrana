@@ -10,6 +10,7 @@ import { NotificationsModal } from './components/NotificationsModal';
 import { Onboarding } from './components/Onboarding';
 import { PayExternalModal } from './components/PayExternalModal';
 import { PinSetupModal } from './components/PinSetupModal';
+import { PixRequestsModal } from './components/PixRequestsModal';
 import { ReceiveModal } from './components/ReceiveModal';
 import { TransferTab } from './components/TransferTab';
 import { getAppLockConfig } from './lib/appLock';
@@ -42,6 +43,7 @@ import type {
   AppNotificationItem,
   ChatEntry,
   Contact,
+  IncomingPixRequest,
   PendingDeposit,
   TransactionRecord,
   UserProfile,
@@ -78,7 +80,11 @@ export default function App() {
   const [notifications, setNotifications] = useState<AppNotificationItem[]>(() =>
     getNotificationHistory(),
   );
+  const [pixRequests, setPixRequests] = useState<IncomingPixRequest[]>(() =>
+    lsGet<IncomingPixRequest[]>(STORAGE_KEYS.incomingPixRequests, []),
+  );
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showPixRequests, setShowPixRequests] = useState(false);
 
   const [syncingInbox, setSyncingInbox] = useState(false);
   const [toast, setToast] = useState<string>('');
@@ -219,6 +225,33 @@ export default function App() {
             title: `Recado de ${senderName}`,
             body: env.chat.text.slice(0, 110),
             privateBody: `Você recebeu uma nova mensagem privada.`,
+          });
+        } else if (env.pixDeposit) {
+          const reqItem: IncomingPixRequest = {
+            id: env.id,
+            requestId: env.pixDeposit.requestId,
+            txid: env.pixDeposit.txid,
+            senderPk: env.senderPk,
+            senderName,
+            amountBrl: env.pixDeposit.amountBrl,
+            amountUnits: env.pixDeposit.amountUnits,
+            pixKeyUsed: env.pixDeposit.pixKeyUsed,
+            createdAt: env.createdAt,
+            status: 'pending',
+          };
+          setPixRequests((prev) => {
+            if (prev.some((x) => x.requestId === reqItem.requestId)) return prev;
+            const next = [reqItem, ...prev];
+            lsSet(STORAGE_KEYS.incomingPixRequests, next);
+            return next;
+          });
+          await notifyAndToast({
+            id: `pixreq-${env.id}`,
+            kind: 'money',
+            title: `Pedido de Pix: ${formatBrl(env.pixDeposit.amountBrl)}`,
+            body: `${senderName} avisou um Pix (${env.pixDeposit.txid}). Confira no seu banco antes de liberar.`,
+            privateBody: `${senderName} enviou um pedido de recarga via Pix para você conferir.`,
+            toastText: `${senderName} avisou um Pix de ${formatBrl(env.pixDeposit.amountBrl)} — confira no banco!`,
           });
         } else if (env.plainText) {
           addChatEntry({
@@ -404,6 +437,7 @@ export default function App() {
     setChatEntries([]);
     setPendingDeposits([]);
     setNotifications([]);
+    setPixRequests([]);
     setBalanceUnits(0);
     setTab('home');
   }
@@ -441,6 +475,7 @@ export default function App() {
   }
 
   const unreadNotifs = notifications.filter((n) => !n.read).length;
+  const pendingPixCount = pixRequests.filter((r) => r.status === 'pending').length;
 
   return (
     <div className="app-shell">
@@ -486,6 +521,7 @@ export default function App() {
             hideBalance={hideBalance}
             onToggleHideBalance={handleToggleHide}
             pendingDeposits={pendingDeposits}
+            pendingPixCount={pendingPixCount}
             transactions={transactions}
             syncingInbox={syncingInbox}
             onSyncNow={() => void syncInbox()}
@@ -494,6 +530,7 @@ export default function App() {
             onOpenReceive={() => setShowReceive(true)}
             onOpenPayExternal={() => setShowPayExternal(true)}
             onCheckPendingDeposit={(dep) => setShowDeposit(dep)}
+            onOpenPixRequests={() => setShowPixRequests(true)}
             onOpenGuide={() => setShowGuide(true)}
           />
         )}
@@ -605,8 +642,11 @@ export default function App() {
 
       {showDeposit !== null && (
         <DepositModal
+          identity={identity}
+          contacts={contacts}
           brlRate={brlRate}
           initialPending={showDeposit === 'new' ? null : showDeposit}
+          onSaveContact={saveContact}
           onClose={() => {
             setShowDeposit(null);
             refreshWalletSnapshot();
@@ -692,6 +732,48 @@ export default function App() {
             setNotifications(markAllNotificationsRead());
             setShowNotifications(false);
           }}
+        />
+      )}
+
+      {showPixRequests && (
+        <PixRequestsModal
+          identity={identity}
+          requests={pixRequests}
+          balanceUnits={balanceUnits}
+          brlRate={brlRate}
+          onApproved={(req, sentUnits) => {
+            setPixRequests((prev) => {
+              const next = prev.map((r) =>
+                r.requestId === req.requestId ? { ...r, status: 'approved' as const } : r,
+              );
+              lsSet(STORAGE_KEYS.incomingPixRequests, next);
+              return next;
+            });
+            const brl = unitsToBrl(sentUnits, brlRate);
+            addTransaction({
+              id: req.requestId,
+              type: 'sent',
+              status: 'confirmed',
+              amountUnits: sentUnits,
+              amountBrlSnapshot: brl,
+              counterpartyPk: req.senderPk,
+              counterpartyName: req.senderName,
+              memo: `Recarga Pix (${req.txid})`,
+              createdAt: Math.floor(Date.now() / 1000),
+            });
+            refreshWalletSnapshot();
+            showNotice(`Saldo de ${formatBrl(brl)} enviado para ${req.senderName}!`);
+          }}
+          onDeclined={(req) => {
+            setPixRequests((prev) => {
+              const next = prev.map((r) =>
+                r.requestId === req.requestId ? { ...r, status: 'declined' as const } : r,
+              );
+              lsSet(STORAGE_KEYS.incomingPixRequests, next);
+              return next;
+            });
+          }}
+          onClose={() => setShowPixRequests(false)}
         />
       )}
 

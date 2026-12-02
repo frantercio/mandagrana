@@ -3,6 +3,8 @@ export interface UserProfile {
   about?: string;
   picture?: string;
   externalHandle?: string; // saved as lud16 under the hood
+  pixKey?: string;
+  acceptsPixExchange?: boolean;
 }
 
 export interface AccountIdentity {
@@ -17,6 +19,8 @@ export interface Contact {
   name: string;
   picture?: string;
   externalHandle?: string;
+  pixKey?: string;
+  acceptsPixExchange?: boolean;
   addedAt: number;
 }
 
@@ -78,6 +82,28 @@ export interface ChatPayload {
   type: 'mandagrana.chat.v1';
   msgId: string;
   text: string;
+}
+
+export interface PixDepositRequestPayload {
+  type: 'mandagrana.pix_deposit.v1';
+  requestId: string;
+  txid: string;
+  amountBrl: number;
+  amountUnits: number;
+  pixKeyUsed: string;
+}
+
+export interface IncomingPixRequest {
+  id: string;
+  requestId: string;
+  txid: string;
+  senderPk: string;
+  senderName: string;
+  amountBrl: number;
+  amountUnits: number;
+  pixKeyUsed: string;
+  createdAt: number;
+  status: 'pending' | 'approved' | 'declined';
 }
 
 export interface AppNotificationItem {

@@ -26,6 +26,7 @@ import {
   type AppLockConfig,
   type BiometryCapability,
 } from '../lib/appLock';
+import { assertSafeHttpsUrl } from '../lib/lnurl';
 import { getRecoverySecret, skBytesFromIdentity } from '../lib/identity';
 import { publishMyProfile } from '../lib/network';
 import {
@@ -35,7 +36,8 @@ import {
   requestNotificationPermission,
   saveNotificationSettings,
 } from '../lib/notifications';
-import { clearAllLocalData, exportEncryptedBackup, importBackupFile, isEncryptedBackup } from '../lib/storage';
+import { normalizePixKey } from '../lib/pix';
+import { clearAllLocalData, exportEncryptedBackup, importBackupFile, isEncryptedBackup, lsGet, lsSet, STORAGE_KEYS } from '../lib/storage';
 import type { AccountIdentity, NotificationSettings, UserProfile } from '../types';
 import { Avatar } from './Avatar';
 import { PinSetupModal } from './PinSetupModal';
@@ -57,6 +59,11 @@ export function AccountTab({
 }: AccountTabProps) {
   const [name, setName] = useState(profile.name);
   const [externalHandle, setExternalHandle] = useState(profile.externalHandle ?? '');
+  const [pixKey, setPixKey] = useState(profile.pixKey ?? '');
+  const [acceptsPixExchange, setAcceptsPixExchange] = useState(Boolean(profile.acceptsPixExchange));
+  const [pixBridgeUrl, setPixBridgeUrl] = useState(() =>
+    lsGet<string>(STORAGE_KEYS.pixBridgeUrl, ''),
+  );
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState('');
   const [error, setError] = useState('');
@@ -105,11 +112,35 @@ export function AccountTab({
     }
     setError('');
     setSavedMsg('');
+
+    let normalizedPix: string | undefined;
+    if (pixKey.trim()) {
+      try {
+        normalizedPix = normalizePixKey(pixKey);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Chave Pix inválida.');
+        return;
+      }
+    }
+
+    const cleanBridge = pixBridgeUrl.trim();
+    if (cleanBridge) {
+      try {
+        assertSafeHttpsUrl(cleanBridge);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'URL de ponte Pix inválida (use HTTPS).');
+        return;
+      }
+    }
+    lsSet(STORAGE_KEYS.pixBridgeUrl, cleanBridge);
+
     setSaving(true);
     const updated: UserProfile = {
       ...profile,
       name: name.trim(),
       externalHandle: externalHandle.trim() || undefined,
+      pixKey: normalizedPix,
+      acceptsPixExchange: Boolean(normalizedPix && acceptsPixExchange),
     };
     try {
       await publishMyProfile(skBytesFromIdentity(identity), updated);
@@ -278,6 +309,67 @@ export function AccountTab({
             />
             <div className="muted" style={{ fontSize: '0.77rem' }}>
               Opcional: se você já usa um app parceiro como Wallet of Satoshi ou Alby, coloque seu endereço aqui para também poder gerar QR direto para lá.
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="acc-pix">
+              Sua Chave Pix (opcional, para troca com amigos)
+            </label>
+            <input
+              id="acc-pix"
+              className="input"
+              placeholder="CPF, e-mail, +55 celular ou chave aleatória"
+              value={pixKey}
+              onChange={(e) => setPixKey(e.target.value)}
+            />
+          </div>
+
+          {pixKey.trim() && (
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: 10,
+                borderRadius: 12,
+                background: 'var(--surface-muted)',
+                border: '1px solid var(--border)',
+                marginBottom: 14,
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>
+                  Aceitar pedidos de depósito via Pix
+                </div>
+                <div className="muted" style={{ fontSize: '0.75rem' }}>
+                  Amigos podem te mandar Pix no banco e você libera o saldo aqui após conferir.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={acceptsPixExchange}
+                onChange={(e) => setAcceptsPixExchange(e.target.checked)}
+                style={{ width: 19, height: 19, accentColor: '#00a86b' }}
+              />
+            </label>
+          )}
+
+          <div className="field">
+            <label htmlFor="acc-bridge">
+              Link de Ponte Pix automática (opcional)
+            </label>
+            <input
+              id="acc-bridge"
+              className="input"
+              placeholder="https://sua-ponte-pix.exemplo/deposito"
+              value={pixBridgeUrl}
+              onChange={(e) => setPixBridgeUrl(e.target.value)}
+            />
+            <div className="muted" style={{ fontSize: '0.76rem' }}>
+              Opcional: se você usa uma ponte Pix automática própria ou parceira (HTTPS), cole o endereço aqui.
             </div>
           </div>
 

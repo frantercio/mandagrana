@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   HelpCircle,
+  Landmark,
   PlusCircle,
   QrCode,
   RefreshCw,
@@ -20,6 +21,7 @@ interface HomeTabProps {
   hideBalance: boolean;
   onToggleHideBalance: () => void;
   pendingDeposits: PendingDeposit[];
+  pendingPixCount: number;
   transactions: TransactionRecord[];
   syncingInbox: boolean;
   onSyncNow: () => void;
@@ -28,6 +30,7 @@ interface HomeTabProps {
   onOpenReceive: () => void;
   onOpenPayExternal: () => void;
   onCheckPendingDeposit: (deposit: PendingDeposit) => void;
+  onOpenPixRequests: () => void;
   onOpenGuide: () => void;
 }
 
@@ -37,6 +40,7 @@ export function HomeTab({
   hideBalance,
   onToggleHideBalance,
   pendingDeposits,
+  pendingPixCount,
   transactions,
   syncingInbox,
   onSyncNow,
@@ -45,6 +49,7 @@ export function HomeTab({
   onOpenReceive,
   onOpenPayExternal,
   onCheckPendingDeposit,
+  onOpenPixRequests,
   onOpenGuide,
 }: HomeTabProps) {
   const balanceBrl = unitsToBrl(balanceUnits, brlRate);
@@ -125,6 +130,37 @@ export function HomeTab({
           <span>Pagar QR</span>
         </button>
       </div>
+
+      {pendingPixCount > 0 && (
+        <div className="card" style={{ borderColor: '#00a86b', background: '#ecfdf5' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div className="action-icon" style={{ width: 38, height: 38 }}>
+                <Landmark size={18} />
+              </div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#065f46' }}>
+                  {pendingPixCount}{' '}
+                  {pendingPixCount === 1 ? 'pedido de Pix recebido' : 'pedidos de Pix recebidos'}
+                </div>
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  Confira no seu banco antes de liberar o saldo.
+                </div>
+              </div>
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" onClick={onOpenPixRequests}>
+              Conferir
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingDeposits.length > 0 && (
         <div className="card" style={{ borderColor: '#f59e0b', background: '#fffbeb' }}>

@@ -16,6 +16,8 @@ export const STORAGE_KEYS = {
   appLockAttempts: `${PREFIX}appLockAttempts`,
   notifications: `${PREFIX}notifications`,
   notificationSettings: `${PREFIX}notificationSettings`,
+  pixBridgeUrl: `${PREFIX}pixBridgeUrl`,
+  incomingPixRequests: `${PREFIX}incomingPixRequests`,
 };
 
 export function lsGet<T>(key: string, fallback: T): T {
