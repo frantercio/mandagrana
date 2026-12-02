@@ -12,6 +12,8 @@ export const STORAGE_KEYS = {
   chatEntries: `${PREFIX}chatEntries`,
   rateCache: `${PREFIX}rateCache`,
   hideBalance: `${PREFIX}hideBalance`,
+  appLock: `${PREFIX}appLock`,
+  appLockAttempts: `${PREFIX}appLockAttempts`,
 };
 
 export function lsGet<T>(key: string, fallback: T): T {

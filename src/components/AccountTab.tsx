@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -6,16 +6,27 @@ import {
   Download,
   Eye,
   EyeOff,
+  Fingerprint,
   HelpCircle,
+  Lock,
   LogOut,
   Save,
   Upload,
 } from 'lucide-react';
+import {
+  disableAppLock,
+  getAppLockConfig,
+  getBiometryCapability,
+  toggleBiometryOnExistingLock,
+  type AppLockConfig,
+  type BiometryCapability,
+} from '../lib/appLock';
 import { getRecoverySecret, skBytesFromIdentity } from '../lib/identity';
 import { publishMyProfile } from '../lib/network';
 import { clearAllLocalData, exportEncryptedBackup, importBackupFile, isEncryptedBackup } from '../lib/storage';
 import type { AccountIdentity, UserProfile } from '../types';
 import { Avatar } from './Avatar';
+import { PinSetupModal } from './PinSetupModal';
 
 interface AccountTabProps {
   identity: AccountIdentity;
@@ -46,6 +57,15 @@ export function AccountTab({
   const [pendingRestoreJson, setPendingRestoreJson] = useState<string | null>(null);
   const [backupError, setBackupError] = useState('');
   const [confirmLogout, setConfirmLogout] = useState(false);
+
+  const [lockConfig, setLockConfig] = useState<AppLockConfig | null>(() => getAppLockConfig());
+  const [bioCap, setBioCap] = useState<BiometryCapability | null>(null);
+  const [showPinSetup, setShowPinSetup] = useState(false);
+  const [lockMsg, setLockMsg] = useState('');
+
+  useEffect(() => {
+    void getBiometryCapability().then(setBioCap);
+  }, []);
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const recoverySecret = getRecoverySecret(identity);
@@ -318,6 +338,123 @@ export function AccountTab({
         </div>
       </div>
 
+      <div className="card">
+        <div className="section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Fingerprint size={17} />
+            Entrada com Biometria e PIN
+          </span>
+          <span
+            className="muted"
+            style={{
+              fontWeight: 700,
+              fontSize: '0.78rem',
+              color: lockConfig ? 'var(--primary-dark)' : undefined,
+            }}
+          >
+            {lockConfig ? 'Ativada' : 'Desativada'}
+          </span>
+        </div>
+
+        <p className="muted" style={{ marginTop: 0 }}>
+          Proteja a entrada do app usando sua <strong>digital (dedo)</strong>,{' '}
+          <strong>rosto</strong> ou um <strong>PIN de 4 números</strong>.
+        </p>
+
+        {lockMsg && (
+          <div className="alert alert-success" style={{ marginBottom: 10 }}>
+            <span>{lockMsg}</span>
+          </div>
+        )}
+
+        {!lockConfig ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-full"
+            onClick={() => {
+              setLockMsg('');
+              setShowPinSetup(true);
+            }}
+          >
+            <Lock size={17} />
+            Ativar entrada com dedo, rosto e PIN
+          </button>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {bioCap?.supported && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: 10,
+                  borderRadius: 12,
+                  background: 'var(--surface-muted)',
+                  border: '1px solid var(--border)',
+                  cursor: 'pointer',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                    Usar dedo ou rosto ao abrir
+                  </div>
+                  <div className="muted" style={{ fontSize: '0.76rem' }}>
+                    {bioCap.label}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={lockConfig.biometryEnabled}
+                  onChange={async (e) => {
+                    const checked = e.target.checked;
+                    setLockMsg('');
+                    try {
+                      const updated = await toggleBiometryOnExistingLock(checked, profile.name);
+                      setLockConfig(updated);
+                      setLockMsg(
+                        checked
+                          ? 'Biometria (dedo/rosto) ativada!'
+                          : 'Biometria desativada (PIN mantido).',
+                      );
+                    } catch (err) {
+                      setError(
+                        err instanceof Error ? err.message : 'Não foi possível alterar a biometria.',
+                      );
+                    }
+                  }}
+                  style={{ width: 20, height: 20, accentColor: '#00a86b' }}
+                />
+              </label>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setLockMsg('');
+                  setShowPinSetup(true);
+                }}
+              >
+                Trocar PIN
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => {
+                  disableAppLock();
+                  setLockConfig(null);
+                  setLockMsg('Bloqueio na entrada desativado.');
+                }}
+              >
+                Desativar bloqueio
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <button type="button" className="btn btn-secondary btn-full" onClick={onOpenGuide}>
           <HelpCircle size={17} />
@@ -357,6 +494,18 @@ export function AccountTab({
           </div>
         )}
       </div>
+
+      {showPinSetup && (
+        <PinSetupModal
+          userName={profile.name}
+          onClose={() => setShowPinSetup(false)}
+          onSaved={() => {
+            setLockConfig(getAppLockConfig());
+            setShowPinSetup(false);
+            setLockMsg('Entrada com PIN e biometria configurada!');
+          }}
+        />
+      )}
     </>
   );
 }

@@ -5,10 +5,13 @@ import { ContactsTab } from './components/ContactsTab';
 import { DepositModal } from './components/DepositModal';
 import { GuideModal } from './components/GuideModal';
 import { HomeTab } from './components/HomeTab';
+import { LockScreen } from './components/LockScreen';
 import { Onboarding } from './components/Onboarding';
 import { PayExternalModal } from './components/PayExternalModal';
+import { PinSetupModal } from './components/PinSetupModal';
 import { ReceiveModal } from './components/ReceiveModal';
 import { TransferTab } from './components/TransferTab';
+import { getAppLockConfig } from './lib/appLock';
 import { formatBrl, getCachedBrlRate, refreshBrlRate, unitsToBrl } from './lib/currency';
 import { loadSavedIdentity, skBytesFromIdentity } from './lib/identity';
 import {
@@ -37,6 +40,8 @@ type Tab = 'home' | 'transfer' | 'contacts' | 'account';
 
 export default function App() {
   const [identity, setIdentity] = useState<AccountIdentity | null>(() => loadSavedIdentity());
+  const [locked, setLocked] = useState<boolean>(() => Boolean(getAppLockConfig()));
+  const [showFirstPinSetup, setShowFirstPinSetup] = useState(false);
   const [profile, setProfile] = useState<UserProfile>(() =>
     lsGet<UserProfile>(STORAGE_KEYS.profile, { name: 'Minha Conta' }),
   );
@@ -271,6 +276,36 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity?.pk]);
 
+  // Auto-lock when app stays in background for > 45s (if PIN/biometry lock is enabled)
+  useEffect(() => {
+    let hiddenAt = 0;
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible' && hiddenAt > 0) {
+        const elapsed = Date.now() - hiddenAt;
+        hiddenAt = 0;
+        if (elapsed > 45_000 && identity && getAppLockConfig()) {
+          setLocked(true);
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [identity]);
+
+  function resetAllAppState() {
+    setIdentity(null);
+    setLocked(false);
+    setShowFirstPinSetup(false);
+    setContacts([]);
+    setTransactions([]);
+    setChatEntries([]);
+    setPendingDeposits([]);
+    setBalanceUnits(0);
+    setTab('home');
+  }
+
   if (!identity) {
     return (
       <Onboarding
@@ -278,7 +313,20 @@ export default function App() {
           setIdentity(newId);
           setProfile(newProf);
           refreshWalletSnapshot();
+          if (!getAppLockConfig()) {
+            setShowFirstPinSetup(true);
+          }
         }}
+      />
+    );
+  }
+
+  if (locked) {
+    return (
+      <LockScreen
+        profile={profile}
+        onUnlock={() => setLocked(false)}
+        onForgotReset={resetAllAppState}
       />
     );
   }
@@ -396,15 +444,7 @@ export default function App() {
               lsSet(STORAGE_KEYS.profile, updated);
             }}
             onOpenGuide={() => setShowGuide(true)}
-            onLogout={() => {
-              setIdentity(null);
-              setContacts([]);
-              setTransactions([]);
-              setChatEntries([]);
-              setPendingDeposits([]);
-              setBalanceUnits(0);
-              setTab('home');
-            }}
+            onLogout={resetAllAppState}
           />
         )}
       </main>
@@ -509,6 +549,18 @@ export default function App() {
       )}
 
       {showGuide && <GuideModal onClose={() => setShowGuide(false)} />}
+
+      {showFirstPinSetup && (
+        <PinSetupModal
+          userName={profile.name}
+          isFirstTimeSetup
+          onClose={() => setShowFirstPinSetup(false)}
+          onSaved={() => {
+            setShowFirstPinSetup(false);
+            showNotice('Entrada protegida com PIN e biometria!');
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -13,6 +13,7 @@
     "cap:sync": "node node_modules/@capacitor/cli/bin/capacitor sync android"
   },
   "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "^8.0.2",
     "@capacitor/android": "^6.2.4",
     "@capacitor/cli": "^6.2.4",
     "@capacitor/core": "^6.2.4",
