@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -12,6 +15,7 @@ import {
   Lock,
   LogOut,
   Save,
+  ShieldCheck,
   Upload,
 } from 'lucide-react';
 import {
@@ -61,8 +65,14 @@ export function AccountTab({
   const [showSecret, setShowSecret] = useState(false);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [backupPassword, setBackupPassword] = useState('');
+  const [backupPasswordConfirm, setBackupPasswordConfirm] = useState('');
+  const [showBackupPass, setShowBackupPass] = useState(false);
+  const [backupSuccess, setBackupSuccess] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
   const [restorePassword, setRestorePassword] = useState('');
   const [pendingRestoreJson, setPendingRestoreJson] = useState<string | null>(null);
+  const [showPasteRestore, setShowPasteRestore] = useState(false);
+  const [pasteRestoreText, setPasteRestoreText] = useState('');
   const [backupError, setBackupError] = useState('');
   const [confirmLogout, setConfirmLogout] = useState(false);
 
@@ -113,29 +123,89 @@ export function AccountTab({
     }
   }
 
+  async function buildProtectedBackupJson(): Promise<string> {
+    if (backupPassword.trim().length < 6) {
+      throw new Error('Crie uma senha de pelo menos 6 caracteres para proteger o arquivo.');
+    }
+    if (backupPassword !== backupPasswordConfirm) {
+      throw new Error('As duas senhas digitadas não são iguais.');
+    }
+    return exportEncryptedBackup(backupPassword);
+  }
+
   async function handleDownloadBackup() {
     setBackupError('');
+    setBackupSuccess('');
+    setBackupBusy(true);
     try {
-      const json = await exportEncryptedBackup(backupPassword);
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `mandagrana-copia-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      const json = await buildProtectedBackupJson();
+      const fileName = `mandagrana-copia-${new Date().toISOString().slice(0, 10)}.json`;
+
+      if (Capacitor.isNativePlatform()) {
+        const written = await Filesystem.writeFile({
+          path: fileName,
+          data: json,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+        });
+        // Also try saving a persistent copy in Documents/MandaGrana when allowed
+        try {
+          await Filesystem.writeFile({
+            path: `MandaGrana/${fileName}`,
+            data: json,
+            directory: Directory.Documents,
+            encoding: Encoding.UTF8,
+            recursive: true,
+          });
+        } catch {
+          // ignore Documents permission restrictions; Share sheet still lets user save anywhere
+        }
+        await Share.share({
+          title: 'Cópia Protegida MandaGrana',
+          dialogTitle: 'Escolha onde salvar seu arquivo de cópia protegida',
+          files: [written.uri],
+        });
+        setBackupSuccess('Cópia protegida por senha gerada com sucesso!');
+      } else {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        URL.revokeObjectURL(url);
+        setBackupSuccess('Arquivo protegido baixado com sucesso!');
+      }
+
       setBackupPassword('');
+      setBackupPasswordConfirm('');
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : 'Erro ao criar cópia protegida.');
+    } finally {
+      setBackupBusy(false);
     }
   }
 
-  async function handleRestoreFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  async function handleCopyEncryptedBackup() {
+    setBackupError('');
+    setBackupSuccess('');
+    setBackupBusy(true);
+    try {
+      const json = await buildProtectedBackupJson();
+      await navigator.clipboard.writeText(json);
+      setBackupPassword('');
+      setBackupPasswordConfirm('');
+      setBackupSuccess('Texto da cópia protegida copiado! Cole em um local seguro.');
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : 'Erro ao gerar cópia protegida.');
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleRestoreContent(txt: string) {
     setBackupError('');
     try {
-      const txt = await file.text();
       if (isEncryptedBackup(txt)) {
         setPendingRestoreJson(txt);
         return;
@@ -145,6 +215,13 @@ export function AccountTab({
     } catch (err) {
       setBackupError(err instanceof Error ? err.message : 'Arquivo inválido.');
     }
+  }
+
+  async function handleRestoreFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const txt = await file.text();
+    await handleRestoreContent(txt);
   }
 
   async function handleUnlockRestore(e: React.FormEvent) {
@@ -286,15 +363,57 @@ export function AccountTab({
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div className="field" style={{ marginBottom: 2 }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '8px 12px',
+              borderRadius: 12,
+              background: 'var(--primary-soft)',
+              color: '#065f46',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <ShieldCheck size={16} />
+              Proteção por senha no arquivo
+            </span>
+            <span>Ativada</span>
+          </div>
+
+          <div className="field" style={{ marginBottom: 0 }}>
             <label htmlFor="acc-bk-pass">Senha para proteger o arquivo de cópia</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="acc-bk-pass"
+                type={showBackupPass ? 'text' : 'password'}
+                className="input"
+                placeholder="Mínimo 6 caracteres"
+                value={backupPassword}
+                onChange={(e) => setBackupPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setShowBackupPass((v) => !v)}
+                aria-label={showBackupPass ? 'Esconder senha' : 'Mostrar senha'}
+              >
+                {showBackupPass ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+          </div>
+
+          <div className="field" style={{ marginBottom: 2 }}>
+            <label htmlFor="acc-bk-pass-confirm">Confirme a senha da cópia</label>
             <input
-              id="acc-bk-pass"
-              type="password"
+              id="acc-bk-pass-confirm"
+              type={showBackupPass ? 'text' : 'password'}
               className="input"
-              placeholder="Mínimo 6 caracteres"
-              value={backupPassword}
-              onChange={(e) => setBackupPassword(e.target.value)}
+              placeholder="Repita a senha digitada acima"
+              value={backupPasswordConfirm}
+              onChange={(e) => setBackupPasswordConfirm(e.target.value)}
             />
           </div>
 
@@ -304,9 +423,30 @@ export function AccountTab({
             </div>
           )}
 
-          <button type="button" className="btn btn-primary btn-full" onClick={() => void handleDownloadBackup()}>
+          {backupSuccess && (
+            <div className="alert alert-success">
+              <span>{backupSuccess}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-primary btn-full"
+            onClick={() => void handleDownloadBackup()}
+            disabled={backupBusy}
+          >
             <Download size={17} />
-            Baixar Cópia Protegida (Conta + Saldo)
+            {backupBusy ? 'Gerando cópia...' : 'Salvar / Baixar Cópia Protegida'}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm btn-full"
+            onClick={() => void handleCopyEncryptedBackup()}
+            disabled={backupBusy}
+          >
+            <Copy size={15} />
+            Copiar texto da cópia protegida
           </button>
 
           <input
@@ -317,14 +457,43 @@ export function AccountTab({
             onChange={handleRestoreFile}
           />
           {!pendingRestoreJson ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-full"
-              onClick={() => fileRef.current?.click()}
-            >
-              <Upload size={17} />
-              Restaurar arquivo de cópia
-            </button>
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <Upload size={15} />
+                  Restaurar arquivo
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowPasteRestore((v) => !v)}
+                >
+                  Colar cópia
+                </button>
+              </div>
+              {showPasteRestore && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <textarea
+                    className="textarea"
+                    rows={3}
+                    placeholder="Cole aqui o texto da cópia de segurança..."
+                    value={pasteRestoreText}
+                    onChange={(e) => setPasteRestoreText(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleRestoreContent(pasteRestoreText)}
+                  >
+                    Avançar para restaurar
+                  </button>
+                </div>
+              )}
+            </>
           ) : (
             <form onSubmit={handleUnlockRestore} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <input
