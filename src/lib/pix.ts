@@ -1,4 +1,4 @@
-import { assertSafeHttpsUrl } from './lnurl';
+import { assertSafeHttpsUrl, decodePaymentCodeUnits, isPaymentCode } from './lnurl';
 
 export function normalizePixKey(raw: string): string {
   const trimmed = raw.trim();
@@ -166,4 +166,61 @@ export async function requestPixBridgeDeposit(
   }
 
   return { pixCode, expiresAt: data.expiresAt };
+}
+
+export function looksLikePixCode(raw: string): boolean {
+  const clean = raw.trim();
+  return clean.startsWith('000201') && clean.toLowerCase().includes('br.gov.bcb.pix');
+}
+
+export async function requestPixBridgeWithdraw(
+  bridgeUrl: string,
+  input: { pixKey: string; amountBrl: number; amountUnits: number },
+): Promise<{ paymentCode: string; quoteUnits: number }> {
+  const safeUrl = assertSafeHttpsUrl(bridgeUrl);
+  const cleanPixKey = normalizePixKey(input.pixKey);
+
+  let res: Response;
+  try {
+    res = await fetch(safeUrl.toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'withdraw',
+        pixKey: cleanPixKey,
+        amountBrl: Number(input.amountBrl.toFixed(2)),
+        amountUnits: input.amountUnits,
+      }),
+    });
+  } catch {
+    throw new Error('Não foi possível conectar à ponte Pix configurada.');
+  }
+
+  if (!res.ok) {
+    throw new Error('A ponte Pix não aceitou este saque agora.');
+  }
+
+  const data = (await res.json()) as {
+    paymentCode?: string;
+    pr?: string;
+    invoice?: string;
+    error?: string;
+  };
+  const paymentCode = (data.paymentCode || data.pr || data.invoice || '').trim();
+  if (!paymentCode || !isPaymentCode(paymentCode)) {
+    throw new Error(data.error || 'A ponte Pix retornou uma cobrança de saque inválida.');
+  }
+
+  const quoteUnits = decodePaymentCodeUnits(paymentCode);
+  if (quoteUnits === null || quoteUnits <= 0) {
+    throw new Error('A ponte Pix retornou uma cobrança sem valor definido.');
+  }
+  const maxAllowed = Math.max(input.amountUnits + 10, Math.round(input.amountUnits * 1.05));
+  if (quoteUnits > maxAllowed) {
+    throw new Error(
+      'O valor cobrado pela ponte Pix está acima do esperado. Saque cancelado por segurança.',
+    );
+  }
+
+  return { paymentCode, quoteUnits };
 }

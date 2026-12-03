@@ -1,6 +1,6 @@
 import { getPublicKey, nip19 } from 'nostr-tools';
 import type { AccountIdentity } from '../types';
-import { lsGet, lsSet, STORAGE_KEYS } from './storage';
+import { getVaultSkHex, setVaultSkHex } from './vault';
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -32,12 +32,12 @@ export function createNewIdentity(): AccountIdentity {
     pk,
     accountCode: nip19.npubEncode(pk),
   };
-  lsSet(STORAGE_KEYS.skHex, identity.skHex);
+  setVaultSkHex(identity.skHex);
   return identity;
 }
 
 export function loadSavedIdentity(): AccountIdentity | null {
-  const skHex = lsGet<string | null>(STORAGE_KEYS.skHex, null);
+  const skHex = getVaultSkHex();
   if (!skHex) return null;
   try {
     const sk = hexToBytes(skHex);
@@ -74,7 +74,7 @@ export function restoreIdentityFromSecret(secretInput: string): AccountIdentity 
     pk,
     accountCode: nip19.npubEncode(pk),
   };
-  lsSet(STORAGE_KEYS.skHex, identity.skHex);
+  setVaultSkHex(identity.skHex);
   return identity;
 }
 

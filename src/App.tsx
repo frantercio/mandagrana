@@ -1,6 +1,8 @@
+import { App as CapacitorApp } from '@capacitor/app';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Home, Send, User, Users, CheckCircle2 } from 'lucide-react';
+import { Bell, Home, Send, User, Users, CheckCircle2, RefreshCw } from 'lucide-react';
 import { AccountTab } from './components/AccountTab';
+import { AuthConfirmModal } from './components/AuthConfirmModal';
 import { ContactsTab } from './components/ContactsTab';
 import { DepositModal } from './components/DepositModal';
 import { GuideModal } from './components/GuideModal';
@@ -11,11 +13,18 @@ import { Onboarding } from './components/Onboarding';
 import { PayExternalModal } from './components/PayExternalModal';
 import { PinSetupModal } from './components/PinSetupModal';
 import { PixRequestsModal } from './components/PixRequestsModal';
+import { QrScannerModal } from './components/QrScannerModal';
+import { ReceiptModal } from './components/ReceiptModal';
 import { ReceiveModal } from './components/ReceiveModal';
 import { TransferTab } from './components/TransferTab';
-import { getAppLockConfig } from './lib/appLock';
+import {
+  getAppLockConfig,
+  getAutoLockSeconds,
+  shouldConfirmSensitiveAction,
+} from './lib/appLock';
 import { formatBrl, getCachedBrlRate, refreshBrlRate, unitsToBrl } from './lib/currency';
-import { loadSavedIdentity, skBytesFromIdentity } from './lib/identity';
+import { loadSavedIdentity, parseRecipientInput, skBytesFromIdentity } from './lib/identity';
+import { isExternalHandle, isPaymentCode } from './lib/lnurl';
 import {
   checkNetworkHealth,
   fetchIncomingMessages,
@@ -30,13 +39,21 @@ import {
   markAllNotificationsRead,
   requestNotificationPermission,
 } from './lib/notifications';
+import { looksLikePixCode } from './lib/pix';
 import { lsGet, lsSet, STORAGE_KEYS } from './lib/storage';
+import {
+  hasPersistedAccount,
+  initAndUnlockVault,
+  lockVaultInMemory,
+} from './lib/vault';
 import {
   checkAndCreditDeposit,
   claimDigitalMoney,
   getPendingDeposits,
+  getPendingPixWithdrawals,
   getTotalBalanceUnits,
   recoverPendingOutboundTransfers,
+  removePendingPixWithdrawal,
 } from './lib/wallet';
 import type {
   AccountIdentity,
@@ -45,6 +62,7 @@ import type {
   Contact,
   IncomingPixRequest,
   PendingDeposit,
+  PendingPixWithdrawal,
   TransactionRecord,
   UserProfile,
 } from './types';
@@ -52,8 +70,11 @@ import type {
 type Tab = 'home' | 'transfer' | 'contacts' | 'account';
 
 export default function App() {
-  const [identity, setIdentity] = useState<AccountIdentity | null>(() => loadSavedIdentity());
-  const [locked, setLocked] = useState<boolean>(() => Boolean(getAppLockConfig()));
+  const [vaultReady, setVaultReady] = useState(false);
+  const [identity, setIdentity] = useState<AccountIdentity | null>(null);
+  const [locked, setLocked] = useState<boolean>(() =>
+    Boolean(hasPersistedAccount() && getAppLockConfig()),
+  );
   const [showFirstPinSetup, setShowFirstPinSetup] = useState(false);
   const [profile, setProfile] = useState<UserProfile>(() =>
     lsGet<UserProfile>(STORAGE_KEYS.profile, { name: 'Minha Conta' }),
@@ -61,7 +82,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('home');
   const [online, setOnline] = useState<boolean>(false);
   const [brlRate, setBrlRate] = useState<number>(() => getCachedBrlRate());
-  const [balanceUnits, setBalanceUnits] = useState<number>(() => getTotalBalanceUnits());
+  const [balanceUnits, setBalanceUnits] = useState<number>(0);
   const [hideBalance, setHideBalance] = useState<boolean>(() =>
     lsGet<boolean>(STORAGE_KEYS.hideBalance, false),
   );
@@ -73,6 +94,9 @@ export default function App() {
   );
   const [pendingDeposits, setPendingDeposits] = useState<PendingDeposit[]>(() =>
     getPendingDeposits(),
+  );
+  const [pendingPixWithdrawals, setPendingPixWithdrawals] = useState<PendingPixWithdrawal[]>(() =>
+    getPendingPixWithdrawals(),
   );
   const [chatEntries, setChatEntries] = useState<ChatEntry[]>(() =>
     lsGet<ChatEntry[]>(STORAGE_KEYS.chatEntries, []),
@@ -91,7 +115,16 @@ export default function App() {
   const [showDeposit, setShowDeposit] = useState<PendingDeposit | null | 'new'>(null);
   const [showReceive, setShowReceive] = useState(false);
   const [showPayExternal, setShowPayExternal] = useState(false);
+  const [payExternalInitialCode, setPayExternalInitialCode] = useState('');
+  const [showHomeScanner, setShowHomeScanner] = useState(false);
+  const [selectedReceiptTx, setSelectedReceiptTx] = useState<TransactionRecord | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [relaysVersion, setRelaysVersion] = useState(0);
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState<{
+    reason: string;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
   const [transferPrefill, setTransferPrefill] = useState<{
     recipientRaw?: string;
     contact?: Contact;
@@ -112,6 +145,16 @@ export default function App() {
   const refreshWalletSnapshot = useCallback(() => {
     setBalanceUnits(getTotalBalanceUnits());
     setPendingDeposits(getPendingDeposits());
+    setPendingPixWithdrawals(getPendingPixWithdrawals());
+  }, []);
+
+  const requireAuthConfirm = useCallback((reason: string): Promise<boolean> => {
+    if (!shouldConfirmSensitiveAction()) {
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      setAuthPrompt({ reason, resolve });
+    });
   }, []);
 
   const saveContact = useCallback((contact: Contact) => {
@@ -253,6 +296,56 @@ export default function App() {
             privateBody: `${senderName} enviou um pedido de recarga via Pix para você conferir.`,
             toastText: `${senderName} avisou um Pix de ${formatBrl(env.pixDeposit.amountBrl)} — confira no banco!`,
           });
+        } else if (env.pixWithdraw) {
+          const reqItem: IncomingPixRequest = {
+            id: env.id,
+            kind: 'withdraw',
+            requestId: env.pixWithdraw.requestId,
+            txid: env.pixWithdraw.txid,
+            senderPk: env.senderPk,
+            senderName,
+            amountBrl: env.pixWithdraw.amountBrl,
+            amountUnits: env.pixWithdraw.amountUnits,
+            pixKeyUsed: env.pixWithdraw.destinationPixKey,
+            token: env.pixWithdraw.token,
+            createdAt: env.createdAt,
+            status: 'pending',
+          };
+          setPixRequests((prev) => {
+            if (prev.some((x) => x.requestId === reqItem.requestId)) return prev;
+            const next = [reqItem, ...prev];
+            lsSet(STORAGE_KEYS.incomingPixRequests, next);
+            return next;
+          });
+          await notifyAndToast({
+            id: `pixwd-${env.id}`,
+            kind: 'money',
+            title: `Pedido de saque Pix: ${formatBrl(env.pixWithdraw.amountBrl)}`,
+            body: `${senderName} pediu um Pix para ${env.pixWithdraw.destinationPixKey}. Confira antes de enviar.`,
+            privateBody: `${senderName} enviou um pedido de saque Pix para você conferir.`,
+            toastText: `${senderName} pediu saque Pix de ${formatBrl(env.pixWithdraw.amountBrl)}!`,
+          });
+        } else if (env.pixWithdrawDeclined) {
+          const match = getPendingPixWithdrawals().find(
+            (w) => w.requestId === env.pixWithdrawDeclined?.requestId,
+          );
+          if (match) {
+            try {
+              const reclaimed = await claimDigitalMoney(match.token);
+              removePendingPixWithdrawal(match.requestId);
+              const brlStr = formatBrl(unitsToBrl(reclaimed.units, brlRate));
+              await notifyAndToast({
+                id: `pixwd-ref-${env.id}`,
+                kind: 'info',
+                title: 'Saque Pix devolvido ao saldo',
+                body: `${senderName} recusou o pedido de saque e ${brlStr} voltou para sua conta.`,
+                privateBody: 'Um pedido de saque Pix foi recusado e o valor voltou ao seu saldo.',
+                toastText: `Saque recusado por ${senderName}: ${brlStr} voltou ao saldo!`,
+              });
+            } catch {
+              removePendingPixWithdrawal(match.requestId);
+            }
+          }
         } else if (env.plainText) {
           addChatEntry({
             id: env.id,
@@ -304,6 +397,31 @@ export default function App() {
     }
   }, [identity, processEnvelopes]);
 
+  // Boot encrypted vault (if locked, defer decryption until LockScreen unlocks)
+  useEffect(() => {
+    let active = true;
+    async function boot() {
+      if (hasPersistedAccount() && !getAppLockConfig()) {
+        await initAndUnlockVault();
+        if (!active) return;
+        setIdentity(loadSavedIdentity());
+        refreshWalletSnapshot();
+      }
+      if (active) setVaultReady(true);
+    }
+    void boot();
+    return () => {
+      active = false;
+    };
+  }, [refreshWalletSnapshot]);
+
+  // Listen for Service Worker update availability (PWA)
+  useEffect(() => {
+    const onSwUpdate = () => setSwUpdateAvailable(true);
+    window.addEventListener('mandagrana:sw-update', onSwUpdate);
+    return () => window.removeEventListener('mandagrana:sw-update', onSwUpdate);
+  }, []);
+
   // Check URL params (?para=...&valor=...&msg=...) once logged in
   useEffect(() => {
     if (!identity) return;
@@ -327,11 +445,11 @@ export default function App() {
   useEffect(() => {
     void refreshBrlRate().then(setBrlRate);
     void checkNetworkHealth().then(setOnline);
-  }, []);
+  }, [relaysVersion]);
 
   // Real-time live subscription + periodic sync + pending deposit/outbound recovery
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || locked) return;
     void syncInbox();
 
     void recoverPendingOutboundTransfers().then((recovered) => {
@@ -408,25 +526,52 @@ export default function App() {
       window.clearInterval(depositTimer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [identity?.pk]);
+  }, [identity?.pk, locked, relaysVersion]);
 
-  // Auto-lock when app stays in background for > 45s (if PIN/biometry lock is enabled)
+  // Auto-lock & foreground sync via visibilitychange + Capacitor App plugin
   useEffect(() => {
     let hiddenAt = 0;
-    function onVisibilityChange() {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible' && hiddenAt > 0) {
-        const elapsed = Date.now() - hiddenAt;
-        hiddenAt = 0;
-        if (elapsed > 45_000 && identity && getAppLockConfig()) {
-          setLocked(true);
-        }
+
+    function handleBackground() {
+      if (!hiddenAt) hiddenAt = Date.now();
+    }
+
+    function handleForeground() {
+      const elapsed = hiddenAt > 0 ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      const autoSec = getAutoLockSeconds();
+      if (
+        autoSec >= 0 &&
+        elapsed >= autoSec * 1000 &&
+        (identity || hasPersistedAccount()) &&
+        getAppLockConfig()
+      ) {
+        lockVaultInMemory();
+        setIdentity(null);
+        setLocked(true);
+        return;
+      }
+      if (identity && !locked) {
+        void syncInbox();
       }
     }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') handleBackground();
+      else if (document.visibilityState === 'visible') handleForeground();
+    }
+
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [identity]);
+    const capHandlePromise = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) handleForeground();
+      else handleBackground();
+    }).catch(() => null);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      void capHandlePromise.then((h) => h?.remove());
+    };
+  }, [identity, locked, syncInbox]);
 
   function resetAllAppState() {
     setIdentity(null);
@@ -436,10 +581,34 @@ export default function App() {
     setTransactions([]);
     setChatEntries([]);
     setPendingDeposits([]);
+    setPendingPixWithdrawals([]);
     setNotifications([]);
     setPixRequests([]);
     setBalanceUnits(0);
     setTab('home');
+  }
+
+  if (!vaultReady) {
+    return (
+      <div className="app-shell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
+        <div className="muted">Carregando sua conta...</div>
+      </div>
+    );
+  }
+
+  if (locked) {
+    return (
+      <LockScreen
+        profile={profile}
+        onUnlock={async () => {
+          await initAndUnlockVault();
+          setIdentity(loadSavedIdentity());
+          refreshWalletSnapshot();
+          setLocked(false);
+        }}
+        onForgotReset={resetAllAppState}
+      />
+    );
   }
 
   if (!identity) {
@@ -454,16 +623,6 @@ export default function App() {
             setShowFirstPinSetup(true);
           }
         }}
-      />
-    );
-  }
-
-  if (locked) {
-    return (
-      <LockScreen
-        profile={profile}
-        onUnlock={() => setLocked(false)}
-        onForgotReset={resetAllAppState}
       />
     );
   }
@@ -504,6 +663,26 @@ export default function App() {
         </div>
       </header>
 
+      {swUpdateAvailable && (
+        <div style={{ padding: '12px 16px 0' }}>
+          <div className="update-banner">
+            <span>Nova versão do MandaGrana disponível</span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                const apply = (window as unknown as { __applySwUpdate?: () => void }).__applySwUpdate;
+                if (apply) apply();
+                else window.location.reload();
+              }}
+            >
+              <RefreshCw size={14} />
+              Atualizar
+            </button>
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div style={{ padding: '12px 16px 0' }}>
           <div className="alert alert-success" style={{ boxShadow: 'var(--shadow)' }}>
@@ -522,15 +701,37 @@ export default function App() {
             onToggleHideBalance={handleToggleHide}
             pendingDeposits={pendingDeposits}
             pendingPixCount={pendingPixCount}
+            pendingPixWithdrawals={pendingPixWithdrawals}
             transactions={transactions}
             syncingInbox={syncingInbox}
             onSyncNow={() => void syncInbox()}
             onGoTransfer={() => setTab('transfer')}
             onOpenDeposit={() => setShowDeposit('new')}
             onOpenReceive={() => setShowReceive(true)}
-            onOpenPayExternal={() => setShowPayExternal(true)}
+            onOpenPayExternal={() => {
+              setPayExternalInitialCode('');
+              setShowPayExternal(true);
+            }}
+            onOpenQrScanner={() => setShowHomeScanner(true)}
             onCheckPendingDeposit={(dep) => setShowDeposit(dep)}
             onOpenPixRequests={() => setShowPixRequests(true)}
+            onReclaimPixWithdrawal={async (item) => {
+              try {
+                const reclaimed = await claimDigitalMoney(item.token);
+                removePendingPixWithdrawal(item.requestId);
+                refreshWalletSnapshot();
+                showNotice(
+                  `Valor recuperado: ${formatBrl(unitsToBrl(reclaimed.units, brlRate))} voltou ao seu saldo!`,
+                );
+              } catch {
+                removePendingPixWithdrawal(item.requestId);
+                refreshWalletSnapshot();
+                showNotice(
+                  'Esse pedido já foi resgatado pelo trocador (Pix já enviado ou em conclusão).',
+                );
+              }
+            }}
+            onSelectTransaction={(tx) => setSelectedReceiptTx(tx)}
             onOpenGuide={() => setShowGuide(true)}
           />
         )}
@@ -542,6 +743,7 @@ export default function App() {
             brlRate={brlRate}
             contacts={contacts}
             prefill={transferPrefill}
+            requireAuthConfirm={requireAuthConfirm}
             onClearPrefill={() => setTransferPrefill(null)}
             onSaveContact={saveContact}
             onOpenDeposit={() => setShowDeposit('new')}
@@ -595,9 +797,15 @@ export default function App() {
           <AccountTab
             identity={identity}
             profile={profile}
+            brlRate={brlRate}
+            requireAuthConfirm={requireAuthConfirm}
             onUpdateProfile={(updated) => {
               setProfile(updated);
               lsSet(STORAGE_KEYS.profile, updated);
+            }}
+            onRelaysChanged={() => {
+              setRelaysVersion((v) => v + 1);
+              showNotice('Lista de servidores atualizada!');
             }}
             onOpenGuide={() => setShowGuide(true)}
             onLogout={resetAllAppState}
@@ -695,21 +903,114 @@ export default function App() {
 
       {showPayExternal && (
         <PayExternalModal
+          identity={identity}
+          contacts={contacts}
           balanceUnits={balanceUnits}
           brlRate={brlRate}
-          onClose={() => setShowPayExternal(false)}
-          onPaid={(amountUnits, feeUnits, targetLabel) => {
+          initialCode={payExternalInitialCode}
+          userPixKey={profile.pixKey ?? ''}
+          requireAuthConfirm={requireAuthConfirm}
+          onClose={() => {
+            setShowPayExternal(false);
+            setPayExternalInitialCode('');
+          }}
+          onPaid={(info) => {
             addTransaction({
               id: `pay-${Date.now()}`,
               type: 'withdrawal',
               status: 'confirmed',
-              amountUnits,
-              amountBrlSnapshot: unitsToBrl(amountUnits, brlRate),
-              counterpartyName: targetLabel,
-              feeUnits,
+              amountUnits: info.amountUnits,
+              amountBrlSnapshot: unitsToBrl(info.amountUnits, brlRate),
+              counterpartyName: info.targetLabel,
+              feeUnits: info.feeUnits,
+              txid: info.txid,
+              destinationPixKey: info.destinationPixKey,
+              memo: info.memo,
               createdAt: Math.floor(Date.now() / 1000),
             });
             refreshWalletSnapshot();
+          }}
+        />
+      )}
+
+      {showHomeScanner && (
+        <QrScannerModal
+          title="Ler QR Code"
+          hint="Aponte para um QR de amigo, link do MandaGrana, vale-dinheiro ou código de pagamento."
+          onScan={async (raw) => {
+            setShowHomeScanner(false);
+            const clean = raw.trim();
+            if (/^cashu[ab]/i.test(clean)) {
+              try {
+                const res = await claimDigitalMoney(clean);
+                const brl = unitsToBrl(res.units, brlRate);
+                addTransaction({
+                  id: `raw-${Date.now()}`,
+                  type: 'received',
+                  status: 'confirmed',
+                  amountUnits: res.units,
+                  amountBrlSnapshot: brl,
+                  counterpartyName: 'QR resgatado',
+                  createdAt: Math.floor(Date.now() / 1000),
+                });
+                refreshWalletSnapshot();
+                showNotice(`Você recebeu ${formatBrl(brl)}!`);
+              } catch (err) {
+                showNotice(
+                  err instanceof Error ? err.message : 'Código já usado ou inválido.',
+                );
+              }
+              return;
+            }
+            if (isPaymentCode(clean) || isExternalHandle(clean)) {
+              setPayExternalInitialCode(clean);
+              setShowPayExternal(true);
+              return;
+            }
+            if (looksLikePixCode(clean)) {
+              showNotice('QR Pix detectado! Use "Pagar / Pix → Sacar para Pix" para enviar R$ para sua conta.');
+              setPayExternalInitialCode('');
+              setShowPayExternal(true);
+              return;
+            }
+            const parsed = parseRecipientInput(clean);
+            if (parsed.pk || parsed.externalHandle) {
+              setTransferPrefill({
+                recipientRaw: clean,
+                amountBrl: parsed.amountBrl,
+                memo: parsed.memo,
+                fromLink: true,
+              });
+              setTab('transfer');
+              return;
+            }
+            showNotice('QR Code lido, mas o formato não foi reconhecido.');
+          }}
+          onClose={() => setShowHomeScanner(false)}
+        />
+      )}
+
+      {selectedReceiptTx && (
+        <ReceiptModal
+          tx={selectedReceiptTx}
+          brlRate={brlRate}
+          accountName={profile.name}
+          onClose={() => setSelectedReceiptTx(null)}
+        />
+      )}
+
+      {authPrompt && (
+        <AuthConfirmModal
+          subtitle={authPrompt.reason}
+          onConfirmed={() => {
+            const fn = authPrompt.resolve;
+            setAuthPrompt(null);
+            fn(true);
+          }}
+          onCancel={() => {
+            const fn = authPrompt.resolve;
+            setAuthPrompt(null);
+            fn(false);
           }}
         />
       )}
@@ -741,7 +1042,8 @@ export default function App() {
           requests={pixRequests}
           balanceUnits={balanceUnits}
           brlRate={brlRate}
-          onApproved={(req, sentUnits) => {
+          requireAuthConfirm={requireAuthConfirm}
+          onApprovedDeposit={(req, sentUnits) => {
             setPixRequests((prev) => {
               const next = prev.map((r) =>
                 r.requestId === req.requestId ? { ...r, status: 'approved' as const } : r,
@@ -759,10 +1061,36 @@ export default function App() {
               counterpartyPk: req.senderPk,
               counterpartyName: req.senderName,
               memo: `Recarga Pix (${req.txid})`,
+              txid: req.txid,
               createdAt: Math.floor(Date.now() / 1000),
             });
             refreshWalletSnapshot();
             showNotice(`Saldo de ${formatBrl(brl)} enviado para ${req.senderName}!`);
+          }}
+          onApprovedWithdraw={(req, claimedUnits) => {
+            setPixRequests((prev) => {
+              const next = prev.map((r) =>
+                r.requestId === req.requestId ? { ...r, status: 'approved' as const } : r,
+              );
+              lsSet(STORAGE_KEYS.incomingPixRequests, next);
+              return next;
+            });
+            const brl = unitsToBrl(claimedUnits, brlRate);
+            addTransaction({
+              id: req.requestId,
+              type: 'received',
+              status: 'confirmed',
+              amountUnits: claimedUnits,
+              amountBrlSnapshot: brl,
+              counterpartyPk: req.senderPk,
+              counterpartyName: req.senderName,
+              memo: `Saque Pix pago (${req.txid})`,
+              txid: req.txid,
+              destinationPixKey: req.pixKeyUsed,
+              createdAt: Math.floor(Date.now() / 1000),
+            });
+            refreshWalletSnapshot();
+            showNotice(`Você recebeu ${formatBrl(brl)} de ${req.senderName}!`);
           }}
           onDeclined={(req) => {
             setPixRequests((prev) => {

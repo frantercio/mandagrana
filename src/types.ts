@@ -38,6 +38,8 @@ export interface TransactionRecord {
   memo?: string;
   createdAt: number;
   feeUnits?: number;
+  txid?: string;
+  destinationPixKey?: string;
 }
 
 export interface PendingDeposit {
@@ -93,8 +95,25 @@ export interface PixDepositRequestPayload {
   pixKeyUsed: string;
 }
 
+export interface PixWithdrawRequestPayload {
+  type: 'mandagrana.pix_withdraw.v1';
+  requestId: string;
+  txid: string;
+  amountBrl: number;
+  amountUnits: number;
+  destinationPixKey: string;
+  token: string;
+}
+
+export interface PixWithdrawDeclinedPayload {
+  type: 'mandagrana.pix_withdraw_declined.v1';
+  requestId: string;
+  reason?: string;
+}
+
 export interface IncomingPixRequest {
   id: string;
+  kind?: 'deposit' | 'withdraw';
   requestId: string;
   txid: string;
   senderPk: string;
@@ -102,8 +121,34 @@ export interface IncomingPixRequest {
   amountBrl: number;
   amountUnits: number;
   pixKeyUsed: string;
+  token?: string;
   createdAt: number;
   status: 'pending' | 'approved' | 'declined';
+}
+
+export interface PendingPixWithdrawal {
+  requestId: string;
+  txid: string;
+  exchangerPk: string;
+  exchangerName: string;
+  destinationPixKey: string;
+  amountBrl: number;
+  amountUnits: number;
+  token: string;
+  createdAt: number;
+}
+
+export interface RelayStatus {
+  url: string;
+  ok: boolean;
+  latencyMs?: number;
+}
+
+export interface MintBalanceInfo {
+  mintUrl: string;
+  units: number;
+  isPreferred: boolean;
+  isDefault: boolean;
 }
 
 export interface AppNotificationItem {

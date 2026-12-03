@@ -7,12 +7,18 @@ import {
   Wallet,
 } from '@cashu/cashu-ts';
 import type { Proof } from '@cashu/cashu-ts';
-import type { PendingDeposit, PendingOutboundTransfer } from '../types';
+import type {
+  MintBalanceInfo,
+  PendingDeposit,
+  PendingOutboundTransfer,
+  PendingPixWithdrawal,
+} from '../types';
 import { lsGet, lsSet, STORAGE_KEYS } from './storage';
 import { formatBrl, unitsToBrl } from './currency';
+import { assertSafeHttpsUrl } from './lnurl';
+import { getVaultProofs, setVaultProofs } from './vault';
 
-export const PRIMARY_MINT = 'https://mint.minibits.cash/Bitcoin';
-export const TRUSTED_MINTS = [normalizeMint(PRIMARY_MINT)];
+export const PRIMARY_MINT = normalizeMint('https://mint.minibits.cash/Bitcoin');
 
 const walletCache = new Map<string, Promise<Wallet>>();
 const depositLocks = new Map<string, Promise<number>>();
@@ -27,8 +33,77 @@ function normalizeMint(url: string): string {
   }
 }
 
+export function getTrustedMints(): string[] {
+  const saved = lsGet<string[]>(STORAGE_KEYS.trustedMints, []);
+  const set = new Set<string>([PRIMARY_MINT]);
+  for (const item of saved) {
+    if (typeof item === 'string' && item.trim()) {
+      try {
+        assertSafeHttpsUrl(item);
+        set.add(normalizeMint(item));
+      } catch {
+        // ignore invalid stored mint url
+      }
+    }
+  }
+  return [...set];
+}
+
+export function getPreferredMint(): string {
+  const saved = lsGet<string>(STORAGE_KEYS.preferredMint, '');
+  const list = getTrustedMints();
+  if (saved) {
+    const norm = normalizeMint(saved);
+    if (list.includes(norm)) return norm;
+  }
+  return list[0];
+}
+
+export function setPreferredMint(mintUrl: string): string {
+  const norm = normalizeMint(mintUrl);
+  if (!getTrustedMints().includes(norm)) {
+    throw new Error('Servidor não está na sua lista de servidores confiáveis.');
+  }
+  lsSet(STORAGE_KEYS.preferredMint, norm);
+  return norm;
+}
+
+export async function addTrustedMint(rawUrl: string): Promise<string[]> {
+  const safe = assertSafeHttpsUrl(rawUrl.trim());
+  const norm = normalizeMint(safe.toString());
+  const current = getTrustedMints();
+  if (current.includes(norm)) {
+    return current;
+  }
+  try {
+    const w = new Wallet(norm, { unit: 'sat' });
+    await w.loadMint();
+  } catch {
+    throw new Error('Não foi possível conectar ou validar este servidor de custódia.');
+  }
+  const next = [...current, norm];
+  lsSet(STORAGE_KEYS.trustedMints, next);
+  return next;
+}
+
+export function removeTrustedMint(mintUrl: string): string[] {
+  const norm = normalizeMint(mintUrl);
+  if (norm === PRIMARY_MINT) {
+    throw new Error('O servidor principal padrão não pode ser removido.');
+  }
+  if (sumProofs(loadProofs(norm)) > 0) {
+    throw new Error('Transfira ou gaste o saldo deste servidor antes de removê-lo.');
+  }
+  const next = getTrustedMints().filter((m) => m !== norm);
+  lsSet(STORAGE_KEYS.trustedMints, next);
+  if (getPreferredMint() === norm) {
+    lsSet(STORAGE_KEYS.preferredMint, PRIMARY_MINT);
+  }
+  return next;
+}
+
 export function isTrustedMint(mintUrl: string): boolean {
-  return TRUSTED_MINTS.includes(normalizeMint(mintUrl));
+  return getTrustedMints().includes(normalizeMint(mintUrl));
 }
 
 async function withWalletLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -48,10 +123,6 @@ async function withWalletLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-function proofsKey(mintUrl: string): string {
-  return `mandagrana.v1.proofs.${normalizeMint(mintUrl)}`;
-}
-
 function hydrateProofs(proofs: Proof[]): Proof[] {
   return proofs.map((p) => ({
     ...p,
@@ -60,11 +131,11 @@ function hydrateProofs(proofs: Proof[]): Proof[] {
 }
 
 function loadProofs(mintUrl: string): Proof[] {
-  return hydrateProofs(lsGet<Proof[]>(proofsKey(mintUrl), []));
+  return hydrateProofs(getVaultProofs<Proof>(normalizeMint(mintUrl)));
 }
 
 function saveProofs(mintUrl: string, proofs: Proof[]): void {
-  lsSet(proofsKey(mintUrl), proofs);
+  setVaultProofs(normalizeMint(mintUrl), proofs);
 }
 
 function addProofs(mintUrl: string, proofs: Proof[]): void {
@@ -90,7 +161,17 @@ async function getWallet(mintUrl: string): Promise<Wallet> {
 }
 
 export function getTotalBalanceUnits(): number {
-  return TRUSTED_MINTS.reduce((sum, mint) => sum + sumProofs(loadProofs(mint)), 0);
+  return getTrustedMints().reduce((sum, mint) => sum + sumProofs(loadProofs(mint)), 0);
+}
+
+export function getBalancesByMint(): MintBalanceInfo[] {
+  const preferred = getPreferredMint();
+  return getTrustedMints().map((mintUrl) => ({
+    mintUrl,
+    units: sumProofs(loadProofs(mintUrl)),
+    isPreferred: mintUrl === preferred,
+    isDefault: mintUrl === PRIMARY_MINT,
+  }));
 }
 
 export function getPendingDeposits(): PendingDeposit[] {
@@ -121,6 +202,25 @@ export function clearPendingOutboundItem(id: string): void {
   );
 }
 
+export function getPendingPixWithdrawals(): PendingPixWithdrawal[] {
+  return lsGet<PendingPixWithdrawal[]>(STORAGE_KEYS.pendingPixWithdrawals, []);
+}
+
+export function savePendingPixWithdrawal(item: PendingPixWithdrawal): void {
+  const next = [
+    item,
+    ...getPendingPixWithdrawals().filter((x) => x.requestId !== item.requestId),
+  ];
+  lsSet(STORAGE_KEYS.pendingPixWithdrawals, next);
+}
+
+export function removePendingPixWithdrawal(requestId: string): void {
+  lsSet(
+    STORAGE_KEYS.pendingPixWithdrawals,
+    getPendingPixWithdrawals().filter((x) => x.requestId !== requestId),
+  );
+}
+
 export async function createDepositOrder(
   amountUnits: number,
   amountBrl: number,
@@ -129,16 +229,28 @@ export async function createDepositOrder(
   if (!Number.isInteger(amountUnits) || amountUnits <= 0) {
     throw new Error('Digite um valor maior que zero para depositar.');
   }
-  let wallet: Wallet;
-  try {
-    wallet = await getWallet(PRIMARY_MINT);
-  } catch {
+  const preferred = getPreferredMint();
+  const candidates = [preferred, ...getTrustedMints().filter((m) => m !== preferred)];
+
+  let chosenMint: string | null = null;
+  let wallet: Wallet | null = null;
+  for (const mintUrl of candidates) {
+    try {
+      wallet = await getWallet(mintUrl);
+      chosenMint = mintUrl;
+      break;
+    } catch {
+      // try next trusted backup mint
+    }
+  }
+  if (!wallet || !chosenMint) {
     throw new Error('Serviço de depósito temporariamente indisponível. Tente em instantes.');
   }
+
   const quote = await wallet.createMintQuoteBolt11(amountUnits, memo);
   const pending: PendingDeposit = {
     quoteId: quote.quote,
-    mintUrl: normalizeMint(PRIMARY_MINT),
+    mintUrl: chosenMint,
     paymentCode: quote.request,
     amountUnits,
     amountBrl,
@@ -201,9 +313,15 @@ export async function prepareTransferToken(
   }
 
   return withWalletLock(async () => {
-    const chosenMint = TRUSTED_MINTS.find((m) => sumProofs(loadProofs(m)) >= amountUnits);
+    const mints = getTrustedMints();
+    const chosenMint = mints.find((m) => sumProofs(loadProofs(m)) >= amountUnits);
     if (!chosenMint) {
       const total = getTotalBalanceUnits();
+      if (total >= amountUnits) {
+        throw new Error(
+          `Seu saldo está dividido entre servidores diferentes. Envie um valor menor por vez ou pague um QR externo para consolidar.`,
+        );
+      }
       throw new Error(
         `Saldo insuficiente. Você tem ${formatBrl(unitsToBrl(total))} disponíveis no app.`,
       );
@@ -284,8 +402,9 @@ export async function estimateExternalPayment(paymentCode: string): Promise<{
   mintUrl: string;
 }> {
   const clean = paymentCode.trim().replace(/^lightning:/i, '');
+  const mints = getTrustedMints();
   const candidateMint =
-    TRUSTED_MINTS.find((m) => sumProofs(loadProofs(m)) > 0) ?? TRUSTED_MINTS[0];
+    mints.find((m) => sumProofs(loadProofs(m)) > 0) ?? getPreferredMint();
   const wallet = await getWallet(candidateMint);
   const quote = await wallet.createMeltQuoteBolt11(clean);
   return {
@@ -305,7 +424,7 @@ export async function payExternalPaymentCode(
   const clean = paymentCode.trim().replace(/^lightning:/i, '');
 
   return withWalletLock(async () => {
-    const mints = TRUSTED_MINTS.filter((m) => sumProofs(loadProofs(m)) > 0);
+    const mints = getTrustedMints().filter((m) => sumProofs(loadProofs(m)) > 0);
     if (mints.length === 0) {
       throw new Error('Seu saldo no app está zerado. Deposite antes de pagar.');
     }

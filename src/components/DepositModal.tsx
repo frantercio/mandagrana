@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Camera,
   CheckCircle2,
   Copy,
   Landmark,
@@ -31,6 +32,7 @@ import { checkAndCreditDeposit, createDepositOrder } from '../lib/wallet';
 import type { AccountIdentity, Contact, PendingDeposit } from '../types';
 import { Avatar } from './Avatar';
 import { QrCodeBox } from './QrCodeBox';
+import { QrScannerModal } from './QrScannerModal';
 
 interface DepositModalProps {
   identity: AccountIdentity;
@@ -66,6 +68,7 @@ export function DepositModal({
   const [error, setError] = useState('');
 
   // Pix P2P state
+  const [peerQuery, setPeerQuery] = useState('');
   const [pixPeers, setPixPeers] = useState<Contact[]>(() =>
     contacts.filter((c) => c.pixKey && c.pk !== identity.pk),
   );
@@ -74,6 +77,7 @@ export function DepositModal({
   const [manualAccountInput, setManualAccountInput] = useState('');
   const [manualPixKeyInput, setManualPixKeyInput] = useState('');
   const [showManualPeer, setShowManualPeer] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
 
   const [p2pOrder, setP2pOrder] = useState<{
     peer: Contact;
@@ -121,11 +125,18 @@ export function DepositModal({
     setError('');
     setSearchingPeers(true);
     try {
-      const found = await searchPixExchangers();
+      const found = await searchPixExchangers(
+        peerQuery,
+        contacts.filter((c) => c.pk !== identity.pk),
+      );
       const filtered = found.filter((c) => c.pk !== identity.pk && c.pixKey);
       const mergedMap = new Map<string, Contact>();
-      for (const c of pixPeers) mergedMap.set(c.pk, c);
       for (const c of filtered) mergedMap.set(c.pk, c);
+      if (!peerQuery.trim()) {
+        for (const c of pixPeers) {
+          if (!mergedMap.has(c.pk)) mergedMap.set(c.pk, c);
+        }
+      }
       setPixPeers([...mergedMap.values()]);
       if (mergedMap.size === 0) {
         setShowManualPeer(true);
@@ -501,26 +512,32 @@ export function DepositModal({
                     Escolha um amigo ou trocador que aceita <strong>Pix</strong>. Você faz o Pix no app do seu banco e ele libera o saldo aqui para você.
                   </p>
 
-                  <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                  <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                    <input
+                      className="input"
+                      placeholder="Buscar trocador por nome ou chave..."
+                      value={peerQuery}
+                      onChange={(e) => setPeerQuery(e.target.value)}
+                    />
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      style={{ flex: 1 }}
                       onClick={() => void handleFindPixExchangers()}
                       disabled={searchingPeers}
                     >
                       <Search size={15} />
-                      {searchingPeers ? 'Buscando...' : 'Buscar na rede'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() => setShowManualPeer((v) => !v)}
-                    >
-                      Informar amigo
+                      {searchingPeers ? 'Buscando...' : 'Buscar'}
                     </button>
                   </div>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm btn-full"
+                    style={{ marginBottom: 10 }}
+                    onClick={() => setShowManualPeer((v) => !v)}
+                  >
+                    Informar amigo manualmente
+                  </button>
 
                   {showManualPeer && (
                     <form
@@ -534,7 +551,26 @@ export function DepositModal({
                       }}
                     >
                       <div className="field" style={{ marginBottom: 8 }}>
-                        <label htmlFor="pix-acc">Código da Conta do amigo</label>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            marginBottom: 6,
+                          }}
+                        >
+                          <label htmlFor="pix-acc" style={{ marginBottom: 0 }}>
+                            Código da Conta do amigo
+                          </label>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setShowScanner(true)}
+                          >
+                            <Camera size={14} />
+                            Ler QR
+                          </button>
+                        </div>
                         <input
                           id="pix-acc"
                           className="input"
@@ -629,6 +665,17 @@ export function DepositModal({
               </form>
             )}
           </>
+        )}
+
+        {showScanner && (
+          <QrScannerModal
+            title="Ler QR da conta do amigo"
+            onScan={(val) => {
+              setShowScanner(false);
+              setManualAccountInput(val);
+            }}
+            onClose={() => setShowScanner(false)}
+          />
         )}
       </div>
     </div>

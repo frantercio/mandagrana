@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mandagrana-shell-v1';
+const CACHE_NAME = 'mandagrana-shell-__BUILD_ID__';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -11,11 +11,14 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
-      .then(() => self.skipWaiting()),
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -36,6 +39,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Only cache same-origin app assets; never cache external API/payment requests
   if (url.origin !== self.location.origin) return;
+  // Never serve stale sw.js from cache
+  if (url.pathname === '/sw.js') return;
 
   if (req.mode === 'navigate') {
     event.respondWith(
@@ -50,17 +55,34 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Content-hashed Vite bundles under /assets/ are immutable -> cache-first
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(req).then(
+        (cached) =>
+          cached ||
+          fetch(req).then((res) => {
+            if (res.ok && res.type === 'basic') {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+            }
+            return res;
+          }),
+      ),
+    );
+    return;
+  }
+
+  // Other same-origin assets -> network-first with cache fallback
   event.respondWith(
-    caches.match(req).then(
-      (cached) =>
-        cached ||
-        fetch(req).then((res) => {
-          if (res.ok && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        }),
-    ),
+    fetch(req)
+      .then((res) => {
+        if (res.ok && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req)),
   );
 });

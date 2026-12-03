@@ -11,11 +11,17 @@ import {
   Eye,
   EyeOff,
   Fingerprint,
+  Globe,
   HelpCircle,
   Lock,
   LogOut,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Save,
+  Server,
   ShieldCheck,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import {
@@ -23,12 +29,21 @@ import {
   getAppLockConfig,
   getBiometryCapability,
   toggleBiometryOnExistingLock,
+  updateLockPreferences,
   type AppLockConfig,
   type BiometryCapability,
 } from '../lib/appLock';
+import { formatBrl, unitsToBrl } from '../lib/currency';
 import { assertSafeHttpsUrl } from '../lib/lnurl';
 import { getRecoverySecret, skBytesFromIdentity } from '../lib/identity';
-import { publishMyProfile } from '../lib/network';
+import {
+  addNetworkRelay,
+  checkRelaysStatus,
+  getNetworkRelays,
+  publishMyProfile,
+  removeNetworkRelay,
+  resetNetworkRelays,
+} from '../lib/network';
 import {
   dispatchAutoNotification,
   getNotificationPermissionState,
@@ -37,15 +52,38 @@ import {
   saveNotificationSettings,
 } from '../lib/notifications';
 import { normalizePixKey } from '../lib/pix';
-import { clearAllLocalData, exportEncryptedBackup, importBackupFile, isEncryptedBackup, lsGet, lsSet, STORAGE_KEYS } from '../lib/storage';
-import type { AccountIdentity, NotificationSettings, UserProfile } from '../types';
+import {
+  clearAllLocalData,
+  exportEncryptedBackup,
+  importBackupFile,
+  isEncryptedBackup,
+  lsGet,
+  lsSet,
+  STORAGE_KEYS,
+} from '../lib/storage';
+import {
+  addTrustedMint,
+  getBalancesByMint,
+  removeTrustedMint,
+  setPreferredMint,
+} from '../lib/wallet';
+import type {
+  AccountIdentity,
+  MintBalanceInfo,
+  NotificationSettings,
+  RelayStatus,
+  UserProfile,
+} from '../types';
 import { Avatar } from './Avatar';
 import { PinSetupModal } from './PinSetupModal';
 
 interface AccountTabProps {
   identity: AccountIdentity;
   profile: UserProfile;
+  brlRate: number;
+  requireAuthConfirm: (reason: string) => Promise<boolean>;
   onUpdateProfile: (profile: UserProfile) => void;
+  onRelaysChanged: () => void;
   onOpenGuide: () => void;
   onLogout: () => void;
 }
@@ -53,7 +91,10 @@ interface AccountTabProps {
 export function AccountTab({
   identity,
   profile,
+  brlRate,
+  requireAuthConfirm,
   onUpdateProfile,
+  onRelaysChanged,
   onOpenGuide,
   onLogout,
 }: AccountTabProps) {
@@ -95,6 +136,20 @@ export function AccountTab({
     'prompt',
   );
   const [notifMsg, setNotifMsg] = useState('');
+
+  // Relays state
+  const [relays, setRelays] = useState<string[]>(() => getNetworkRelays());
+  const [relayStatuses, setRelayStatuses] = useState<RelayStatus[]>([]);
+  const [testingRelays, setTestingRelays] = useState(false);
+  const [newRelayInput, setNewRelayInput] = useState('');
+  const [relayError, setRelayError] = useState('');
+
+  // Mints state
+  const [mints, setMints] = useState<MintBalanceInfo[]>(() => getBalancesByMint());
+  const [newMintInput, setNewMintInput] = useState('');
+  const [addingMint, setAddingMint] = useState(false);
+  const [mintMsg, setMintMsg] = useState('');
+  const [mintError, setMintError] = useState('');
 
   useEffect(() => {
     void getBiometryCapability().then(setBioCap);
@@ -434,7 +489,14 @@ export function AccountTab({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => setShowSecret((v) => !v)}
+              onClick={async () => {
+                if (showSecret) {
+                  setShowSecret(false);
+                  return;
+                }
+                const ok = await requireAuthConfirm('Revelar seu Código Secreto de Recuperação');
+                if (ok) setShowSecret(true);
+              }}
             >
               {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
               {showSecret ? 'Esconder' : 'Revelar'}
@@ -442,8 +504,10 @@ export function AccountTab({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => {
-                navigator.clipboard.writeText(recoverySecret);
+              onClick={async () => {
+                const ok = await requireAuthConfirm('Copiar seu Código Secreto de Recuperação');
+                if (!ok) return;
+                void navigator.clipboard.writeText(recoverySecret);
                 setCopiedSecret(true);
                 setTimeout(() => setCopiedSecret(false), 2000);
               }}
@@ -706,6 +770,61 @@ export function AccountTab({
               </label>
             )}
 
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: 10,
+                borderRadius: 12,
+                background: 'var(--surface-muted)',
+                border: '1px solid var(--border)',
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>
+                  Pedir confirmação antes de enviar
+                </div>
+                <div className="muted" style={{ fontSize: '0.76rem' }}>
+                  Exige biometria ou PIN para transferir, pagar QR ou ver o segredo.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={lockConfig.requireAuthForActions !== false}
+                onChange={(e) => {
+                  const updated = updateLockPreferences({ requireAuthForActions: e.target.checked });
+                  if (updated) setLockConfig(updated);
+                }}
+                style={{ width: 20, height: 20, accentColor: '#00a86b' }}
+              />
+            </label>
+
+            <div className="field" style={{ marginBottom: 2 }}>
+              <label htmlFor="acc-autolock">Bloquear automaticamente ao sair do app</label>
+              <select
+                id="acc-autolock"
+                className="input"
+                value={String(lockConfig.autoLockSeconds ?? 45)}
+                onChange={(e) => {
+                  const sec = Number(e.target.value);
+                  const updated = updateLockPreferences({ autoLockSeconds: sec });
+                  if (updated) {
+                    setLockConfig(updated);
+                    setLockMsg('Tempo de bloqueio atualizado!');
+                  }
+                }}
+              >
+                <option value="0">Imediatamente ao minimizar</option>
+                <option value="45">Após 45 segundos (padrão)</option>
+                <option value="180">Após 3 minutos</option>
+                <option value="300">Após 5 minutos</option>
+                <option value="-1">Somente quando fechar e abrir o app</option>
+              </select>
+            </div>
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button
                 type="button"
@@ -754,6 +873,15 @@ export function AccountTab({
         <p className="muted" style={{ marginTop: 0 }}>
           Receba avisos na hora quando cair dinheiro, confirmar depósito ou chegar um recado.
         </p>
+
+        {Capacitor.isNativePlatform() && (
+          <div className="alert alert-warning" style={{ marginBottom: 10 }}>
+            <span style={{ fontSize: '0.78rem' }}>
+              Dica no Android: para continuar recebendo avisos com a tela apagada, deixe a bateria do
+              MandaGrana como <strong>Sem restrições</strong> nas configurações do aparelho.
+            </span>
+          </div>
+        )}
 
         {notifMsg && (
           <div className="alert alert-success" style={{ marginBottom: 10 }}>
@@ -874,6 +1002,264 @@ export function AccountTab({
             ? 'Enviar notificação de teste'
             : 'Ativar avisos no celular e testar'}
         </button>
+      </div>
+
+      <div className="card">
+        <div className="section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Globe size={17} />
+            Servidores de Rede ({relays.length})
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={testingRelays}
+            onClick={async () => {
+              setTestingRelays(true);
+              try {
+                const statuses = await checkRelaysStatus();
+                setRelayStatuses(statuses);
+              } finally {
+                setTestingRelays(false);
+              }
+            }}
+          >
+            <RefreshCw size={14} className={testingRelays ? 'spin' : ''} />
+            Testar
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+          {relays.map((url) => {
+            const st = relayStatuses.find((s) => s.url === url);
+            return (
+              <div
+                key={url}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 12,
+                  background: 'var(--surface-muted)',
+                  border: '1px solid var(--border)',
+                  fontSize: '0.82rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span
+                    className={`status-dot ${st ? (st.ok ? 'online' : '') : 'connecting'}`}
+                    style={st && !st.ok ? { background: '#ef4444' } : undefined}
+                  />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {url.replace(/^wss:\/\//, '')}
+                  </span>
+                  {st && (
+                    <span className="muted" style={{ fontSize: '0.72rem' }}>
+                      {st.ok ? `${st.latencyMs}ms` : 'offline'}
+                    </span>
+                  )}
+                </div>
+                {relays.length > 1 && (
+                  <button
+                    type="button"
+                    className="close-btn"
+                    style={{ width: 28, height: 28 }}
+                    title="Remover servidor"
+                    onClick={() => {
+                      setRelayError('');
+                      try {
+                        setRelays(removeNetworkRelay(url));
+                        onRelaysChanged();
+                      } catch (err) {
+                        setRelayError(err instanceof Error ? err.message : 'Erro ao remover.');
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {relayError && (
+          <div className="alert alert-error" style={{ marginBottom: 8 }}>
+            <span>{relayError}</span>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+          <input
+            className="input"
+            placeholder="wss://novo-servidor.exemplo"
+            value={newRelayInput}
+            onChange={(e) => setNewRelayInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              setRelayError('');
+              try {
+                setRelays(addNetworkRelay(newRelayInput));
+                setNewRelayInput('');
+                onRelaysChanged();
+              } catch (err) {
+                setRelayError(err instanceof Error ? err.message : 'Servidor inválido.');
+              }
+            }}
+          >
+            <Plus size={15} />
+            Adicionar
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm btn-full"
+          onClick={() => {
+            setRelayError('');
+            setRelays(resetNetworkRelays());
+            setRelayStatuses([]);
+            onRelaysChanged();
+          }}
+        >
+          <RotateCcw size={14} />
+          Restaurar servidores padrão
+        </button>
+      </div>
+
+      <div className="card">
+        <div className="section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Server size={17} />
+            Servidores de Custódia ({mints.length})
+          </span>
+        </div>
+        <p className="muted" style={{ marginTop: 0 }}>
+          Se o servidor principal cair, depósitos usam automaticamente o servidor reserva.
+        </p>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+          {mints.map((m) => (
+            <div
+              key={m.mintUrl}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 12,
+                background: m.isPreferred ? 'var(--primary-soft)' : 'var(--surface-muted)',
+                border: `1px solid ${m.isPreferred ? 'var(--primary)' : 'var(--border)'}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div
+                  style={{
+                    fontWeight: 700,
+                    fontSize: '0.84rem',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {m.mintUrl.replace(/^https:\/\//, '')}
+                </div>
+                <div className="muted" style={{ fontSize: '0.76rem' }}>
+                  Saldo: <strong>{formatBrl(unitsToBrl(m.units, brlRate))}</strong>
+                  {m.isPreferred ? ' • Preferido' : ''}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                {!m.isPreferred && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setMintError('');
+                      setMintMsg('');
+                      setPreferredMint(m.mintUrl);
+                      setMints(getBalancesByMint());
+                      setMintMsg('Servidor preferido para novos depósitos atualizado.');
+                    }}
+                  >
+                    Usar
+                  </button>
+                )}
+                {!m.isDefault && (
+                  <button
+                    type="button"
+                    className="close-btn"
+                    style={{ width: 30, height: 30 }}
+                    title="Remover servidor"
+                    onClick={() => {
+                      setMintError('');
+                      setMintMsg('');
+                      try {
+                        removeTrustedMint(m.mintUrl);
+                        setMints(getBalancesByMint());
+                      } catch (err) {
+                        setMintError(err instanceof Error ? err.message : 'Erro ao remover.');
+                      }
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {mintError && (
+          <div className="alert alert-error" style={{ marginBottom: 8 }}>
+            <span>{mintError}</span>
+          </div>
+        )}
+        {mintMsg && (
+          <div className="alert alert-success" style={{ marginBottom: 8 }}>
+            <span>{mintMsg}</span>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            className="input"
+            placeholder="https://mint-reserva.exemplo"
+            value={newMintInput}
+            onChange={(e) => setNewMintInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={addingMint}
+            onClick={async () => {
+              if (!newMintInput.trim()) return;
+              setMintError('');
+              setMintMsg('');
+              setAddingMint(true);
+              try {
+                await addTrustedMint(newMintInput);
+                setMints(getBalancesByMint());
+                setNewMintInput('');
+                setMintMsg('Servidor reserva validado e adicionado!');
+              } catch (err) {
+                setMintError(err instanceof Error ? err.message : 'Servidor inválido.');
+              } finally {
+                setAddingMint(false);
+              }
+            }}
+          >
+            <Plus size={15} />
+            {addingMint ? 'Validando...' : 'Adicionar'}
+          </button>
+        </div>
       </div>
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

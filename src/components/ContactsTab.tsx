@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, MessageCircle, Search, Send, UserPlus } from 'lucide-react';
+import { ArrowLeft, Camera, MessageCircle, Search, Send, UserPlus } from 'lucide-react';
 import { formatBrl, formatDateTime, unitsToBrl } from '../lib/currency';
 import {
   parseRecipientInput,
@@ -13,6 +13,7 @@ import {
 } from '../lib/network';
 import type { AccountIdentity, ChatEntry, Contact } from '../types';
 import { Avatar } from './Avatar';
+import { QrScannerModal } from './QrScannerModal';
 
 interface ContactsTabProps {
   identity: AccountIdentity;
@@ -40,6 +41,7 @@ export function ContactsTab({
   const [activePeer, setActivePeer] = useState<Contact | null>(null);
   const [msgInput, setMsgInput] = useState('');
   const [sendingMsg, setSendingMsg] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -211,10 +213,48 @@ export function ContactsTab({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setShowScanner(true)}
+            title="Ler QR Code"
+            aria-label="Ler QR Code"
+          >
+            <Camera size={18} />
+          </button>
           <button type="submit" className="btn btn-primary" disabled={searching}>
             <Search size={18} />
           </button>
         </form>
+
+        {showScanner && (
+          <QrScannerModal
+            title="Ler QR Code do contato"
+            onScan={async (val) => {
+              setShowScanner(false);
+              setQuery(val);
+              const parsed = parseRecipientInput(val);
+              if (parsed.pk) {
+                setSearching(true);
+                setError('');
+                try {
+                  const contact = await fetchContactProfile(parsed.pk);
+                  if (contact.pk === identity.pk) {
+                    setError('Esse código é o da sua própria conta.');
+                  } else {
+                    onSaveContact(contact);
+                    setActivePeer(contact);
+                    setQuery('');
+                    setResults([]);
+                  }
+                } finally {
+                  setSearching(false);
+                }
+              }
+            }}
+            onClose={() => setShowScanner(false)}
+          />
+        )}
 
         {error && (
           <div className="alert alert-warning" style={{ marginTop: 12 }}>

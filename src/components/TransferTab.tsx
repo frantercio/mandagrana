@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Copy, Search, Send, UserPlus, Wallet } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Copy,
+  Search,
+  Send,
+  UserPlus,
+  Wallet,
+} from 'lucide-react';
 import { brlToUnits, formatBrl, parseBrlInput, unitsToBrl } from '../lib/currency';
 import {
   parseRecipientInput,
@@ -21,6 +30,7 @@ import {
 import type { AccountIdentity, Contact } from '../types';
 import { Avatar } from './Avatar';
 import { QrCodeBox } from './QrCodeBox';
+import { QrScannerModal } from './QrScannerModal';
 
 interface TransferTabProps {
   identity: AccountIdentity;
@@ -34,6 +44,7 @@ interface TransferTabProps {
     memo?: string;
     fromLink?: boolean;
   } | null;
+  requireAuthConfirm: (reason: string) => Promise<boolean>;
   onClearPrefill?: () => void;
   onSaveContact: (contact: Contact) => void;
   onTransferComplete: (info: {
@@ -53,6 +64,7 @@ export function TransferTab({
   brlRate,
   contacts,
   prefill,
+  requireAuthConfirm,
   onClearPrefill,
   onSaveContact,
   onTransferComplete,
@@ -63,6 +75,7 @@ export function TransferTab({
   const [manualExternal, setManualExternal] = useState<string | null>(null);
   const [networkResults, setNetworkResults] = useState<Contact[]>([]);
   const [searching, setSearching] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
 
   const [amountInput, setAmountInput] = useState(
     prefill?.amountBrl ? prefill.amountBrl.toFixed(2).replace('.', ',') : '',
@@ -159,6 +172,11 @@ export function TransferTab({
     }
     const units = brlToUnits(brl, brlRate);
     setError('');
+
+    const targetName = selected?.name || manualExternal || 'destinatário';
+    const confirmed = await requireAuthConfirm(`Enviar ${formatBrl(brl)} para ${targetName}`);
+    if (!confirmed) return;
+
     setSending(true);
 
     try {
@@ -345,10 +363,31 @@ export function TransferTab({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setShowScanner(true)}
+              title="Ler QR Code"
+              aria-label="Ler QR Code"
+            >
+              <Camera size={18} />
+            </button>
             <button type="submit" className="btn btn-primary" disabled={searching}>
               <Search size={18} />
             </button>
           </form>
+
+          {showScanner && (
+            <QrScannerModal
+              title="Ler QR do destinatário"
+              onScan={(val) => {
+                setShowScanner(false);
+                setSearchQuery(val);
+                void handleResolveInput(val);
+              }}
+              onClose={() => setShowScanner(false)}
+            />
+          )}
 
           {error && (
             <div className="alert alert-warning" style={{ marginTop: 12 }}>

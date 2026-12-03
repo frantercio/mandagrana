@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Camera,
   Clock,
   Eye,
   EyeOff,
@@ -10,10 +12,11 @@ import {
   QrCode,
   RefreshCw,
   ScanLine,
+  Search,
   Send,
 } from 'lucide-react';
 import { formatBrl, formatDateTime, unitsToBrl } from '../lib/currency';
-import type { PendingDeposit, TransactionRecord } from '../types';
+import type { PendingDeposit, PendingPixWithdrawal, TransactionRecord } from '../types';
 
 interface HomeTabProps {
   balanceUnits: number;
@@ -22,6 +25,7 @@ interface HomeTabProps {
   onToggleHideBalance: () => void;
   pendingDeposits: PendingDeposit[];
   pendingPixCount: number;
+  pendingPixWithdrawals: PendingPixWithdrawal[];
   transactions: TransactionRecord[];
   syncingInbox: boolean;
   onSyncNow: () => void;
@@ -29,8 +33,11 @@ interface HomeTabProps {
   onOpenDeposit: () => void;
   onOpenReceive: () => void;
   onOpenPayExternal: () => void;
+  onOpenQrScanner: () => void;
   onCheckPendingDeposit: (deposit: PendingDeposit) => void;
   onOpenPixRequests: () => void;
+  onReclaimPixWithdrawal: (item: PendingPixWithdrawal) => void;
+  onSelectTransaction: (tx: TransactionRecord) => void;
   onOpenGuide: () => void;
 }
 
@@ -41,6 +48,7 @@ export function HomeTab({
   onToggleHideBalance,
   pendingDeposits,
   pendingPixCount,
+  pendingPixWithdrawals,
   transactions,
   syncingInbox,
   onSyncNow,
@@ -48,10 +56,17 @@ export function HomeTab({
   onOpenDeposit,
   onOpenReceive,
   onOpenPayExternal,
+  onOpenQrScanner,
   onCheckPendingDeposit,
   onOpenPixRequests,
+  onReclaimPixWithdrawal,
+  onSelectTransaction,
   onOpenGuide,
 }: HomeTabProps) {
+  const [txFilter, setTxFilter] = useState<'all' | 'in' | 'out'>('all');
+  const [txQuery, setTxQuery] = useState('');
+  const [showAllTx, setShowAllTx] = useState(false);
+
   const balanceBrl = unitsToBrl(balanceUnits, brlRate);
 
   function txTitle(tx: TransactionRecord): string {
@@ -63,9 +78,31 @@ export function HomeTab({
       case 'deposit':
         return 'Depósito na conta';
       case 'withdrawal':
+        if (tx.destinationPixKey) {
+          return tx.counterpartyName
+            ? `Saque Pix (${tx.counterpartyName})`
+            : 'Saque para Pix';
+        }
         return tx.counterpartyName ? `Pago para ${tx.counterpartyName}` : 'Pagamento de código QR';
     }
   }
+
+  const filteredTx = transactions.filter((tx) => {
+    const isIncoming = tx.type === 'received' || tx.type === 'deposit';
+    if (txFilter === 'in' && !isIncoming) return false;
+    if (txFilter === 'out' && isIncoming) return false;
+    const q = txQuery.trim().toLowerCase();
+    if (!q) return true;
+    const title = txTitle(tx).toLowerCase();
+    return (
+      title.includes(q) ||
+      (tx.memo && tx.memo.toLowerCase().includes(q)) ||
+      (tx.destinationPixKey && tx.destinationPixKey.toLowerCase().includes(q)) ||
+      (tx.txid && tx.txid.toLowerCase().includes(q))
+    );
+  });
+
+  const visibleTx = showAllTx ? filteredTx : filteredTx.slice(0, 12);
 
   return (
     <>
@@ -127,9 +164,14 @@ export function HomeTab({
           <span className="action-icon">
             <ScanLine size={20} />
           </span>
-          <span>Pagar QR</span>
+          <span>Pagar / Pix</span>
         </button>
       </div>
+
+      <button type="button" className="btn btn-secondary btn-full" onClick={onOpenQrScanner}>
+        <Camera size={17} />
+        Ler QR Code com a câmera
+      </button>
 
       {pendingPixCount > 0 && (
         <div className="card" style={{ borderColor: '#00a86b', background: '#ecfdf5' }}>
@@ -151,7 +193,7 @@ export function HomeTab({
                   {pendingPixCount === 1 ? 'pedido de Pix recebido' : 'pedidos de Pix recebidos'}
                 </div>
                 <div className="muted" style={{ fontSize: '0.78rem' }}>
-                  Confira no seu banco antes de liberar o saldo.
+                  Confira no seu banco antes de liberar ou resgatar.
                 </div>
               </div>
             </div>
@@ -159,6 +201,45 @@ export function HomeTab({
               Conferir
             </button>
           </div>
+        </div>
+      )}
+
+      {pendingPixWithdrawals.length > 0 && (
+        <div className="card" style={{ borderColor: '#3b82f6', background: '#eff6ff' }}>
+          <div className="section-title" style={{ color: '#1e3a8a', marginBottom: 8 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Clock size={16} />
+              Saque para Pix aguardando
+            </span>
+          </div>
+          {pendingPixWithdrawals.map((w) => (
+            <div
+              key={w.requestId}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                paddingTop: 6,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>
+                  {formatBrl(w.amountBrl)} → {w.exchangerName}
+                </div>
+                <div className="muted" style={{ fontSize: '0.78rem' }}>
+                  Chave: {w.destinationPixKey}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onReclaimPixWithdrawal(w)}
+              >
+                Recuperar
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -205,9 +286,54 @@ export function HomeTab({
         <div className="section-title">
           <span>Últimas movimentações</span>
           <span className="muted" style={{ fontWeight: 500, fontSize: '0.8rem' }}>
-            {transactions.length} {transactions.length === 1 ? 'registro' : 'registros'}
+            {filteredTx.length} {filteredTx.length === 1 ? 'registro' : 'registros'}
           </span>
         </div>
+
+        {transactions.length > 0 && (
+          <>
+            <div className="filter-chips">
+              <button
+                type="button"
+                className={`filter-chip ${txFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setTxFilter('all')}
+              >
+                Tudo
+              </button>
+              <button
+                type="button"
+                className={`filter-chip ${txFilter === 'in' ? 'active' : ''}`}
+                onClick={() => setTxFilter('in')}
+              >
+                Entradas
+              </button>
+              <button
+                type="button"
+                className={`filter-chip ${txFilter === 'out' ? 'active' : ''}`}
+                onClick={() => setTxFilter('out')}
+              >
+                Saídas
+              </button>
+            </div>
+
+            {transactions.length > 4 && (
+              <div style={{ position: 'relative', marginBottom: 10 }}>
+                <Search
+                  size={15}
+                  color="#6b7280"
+                  style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)' }}
+                />
+                <input
+                  className="input"
+                  style={{ paddingLeft: 36, fontSize: '0.88rem' }}
+                  placeholder="Filtrar por nome, recado ou Pix..."
+                  value={txQuery}
+                  onChange={(e) => setTxQuery(e.target.value)}
+                />
+              </div>
+            )}
+          </>
+        )}
 
         {transactions.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '18px 8px' }}>
@@ -218,13 +344,25 @@ export function HomeTab({
               Fazer primeiro depósito
             </button>
           </div>
+        ) : filteredTx.length === 0 ? (
+          <div style={{ textAlign: 'center', padding: '16px 8px' }}>
+            <p className="muted" style={{ margin: 0 }}>
+              Nenhuma movimentação encontrada para este filtro.
+            </p>
+          </div>
         ) : (
           <div className="tx-list">
-            {transactions.slice(0, 15).map((tx) => {
+            {visibleTx.map((tx) => {
               const isIncoming = tx.type === 'received' || tx.type === 'deposit';
-              const brl = unitsToBrl(tx.amountUnits, brlRate);
+              const brl = tx.amountBrlSnapshot > 0 ? tx.amountBrlSnapshot : unitsToBrl(tx.amountUnits, brlRate);
               return (
-                <div key={tx.id} className="tx-row">
+                <button
+                  key={tx.id}
+                  type="button"
+                  className="tx-row tx-row-btn"
+                  onClick={() => onSelectTransaction(tx)}
+                  title="Ver comprovante"
+                >
                   <div className="tx-left">
                     <div className={`tx-badge ${isIncoming ? 'in' : 'out'}`}>
                       {isIncoming ? <ArrowDownLeft size={18} /> : <ArrowUpRight size={18} />}
@@ -240,9 +378,19 @@ export function HomeTab({
                   <div className={`tx-amount ${isIncoming ? 'in' : ''}`}>
                     {isIncoming ? '+' : '-'} {formatBrl(brl)}
                   </div>
-                </div>
+                </button>
               );
             })}
+
+            {filteredTx.length > 12 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm btn-full"
+                onClick={() => setShowAllTx((v) => !v)}
+              >
+                {showAllTx ? 'Mostrar menos' : `Ver todas (${filteredTx.length})`}
+              </button>
+            )}
           </div>
         )}
       </div>

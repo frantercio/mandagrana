@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Check, Copy, Share2, Wallet, X } from 'lucide-react';
+import { Camera, Check, Copy, Share2, Wallet, X } from 'lucide-react';
 import { brlToUnits, formatBrl, parseBrlInput, unitsToBrl } from '../lib/currency';
 import { requestPaymentCodeForHandle } from '../lib/lnurl';
 import { claimDigitalMoney } from '../lib/wallet';
 import type { AccountIdentity, UserProfile } from '../types';
 import { QrCodeBox } from './QrCodeBox';
+import { QrScannerModal } from './QrScannerModal';
 
 interface ReceiveModalProps {
   identity: AccountIdentity;
@@ -36,6 +37,7 @@ export function ReceiveModal({
   const [redeemLoading, setRedeemLoading] = useState(false);
   const [redeemMsg, setRedeemMsg] = useState('');
   const [redeemError, setRedeemError] = useState('');
+  const [showScanner, setShowScanner] = useState(false);
 
   const parsedBrl = parseBrlInput(amountInput);
 
@@ -268,7 +270,26 @@ export function ReceiveModal({
               Se alguém te mandou um vale-dinheiro por mensagem (WhatsApp, SMS ou e-mail), cole aqui para colocar no seu saldo.
             </p>
             <div className="field">
-              <label htmlFor="raw-token">Código recebido</label>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 6,
+                }}
+              >
+                <label htmlFor="raw-token" style={{ marginBottom: 0 }}>
+                  Código recebido
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowScanner(true)}
+                >
+                  <Camera size={14} />
+                  Ler QR
+                </button>
+              </div>
               <textarea
                 id="raw-token"
                 className="textarea"
@@ -292,6 +313,18 @@ export function ReceiveModal({
               {redeemLoading ? 'Conferindo código...' : 'Colocar no meu saldo'}
             </button>
           </form>
+        )}
+
+        {showScanner && (
+          <QrScannerModal
+            title="Ler vale-dinheiro"
+            onScan={(val) => {
+              setShowScanner(false);
+              setRawCode(val);
+              setRedeemError('');
+            }}
+            onClose={() => setShowScanner(false)}
+          />
         )}
       </div>
     </div>

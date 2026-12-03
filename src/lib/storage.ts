@@ -1,12 +1,24 @@
+import {
+  clearVault,
+  flushVaultWrites,
+  getAllVaultProofsMap,
+  getVaultSkHex,
+  setVaultProofs,
+  setVaultSkHex,
+} from './vault';
+
 const PREFIX = 'mandagrana.v1.';
+const PROOFS_PREFIX = `${PREFIX}proofs.`;
 
 export const STORAGE_KEYS = {
   skHex: `${PREFIX}skHex`,
+  vault: `${PREFIX}vault`,
   profile: `${PREFIX}profile`,
   contacts: `${PREFIX}contacts`,
   transactions: `${PREFIX}transactions`,
   pendingDeposits: `${PREFIX}pendingDeposits`,
   pendingOutbound: `${PREFIX}pendingOutbound`,
+  pendingPixWithdrawals: `${PREFIX}pendingPixWithdrawals`,
   processedIds: `${PREFIX}processedIds`,
   lastInboxSync: `${PREFIX}lastInboxSync`,
   chatEntries: `${PREFIX}chatEntries`,
@@ -18,6 +30,9 @@ export const STORAGE_KEYS = {
   notificationSettings: `${PREFIX}notificationSettings`,
   pixBridgeUrl: `${PREFIX}pixBridgeUrl`,
   incomingPixRequests: `${PREFIX}incomingPixRequests`,
+  relays: `${PREFIX}relays`,
+  trustedMints: `${PREFIX}trustedMints`,
+  preferredMint: `${PREFIX}preferredMint`,
 };
 
 export function lsGet<T>(key: string, fallback: T): T {
@@ -42,12 +57,21 @@ function collectBackupData(): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
-    if (k && k.startsWith(PREFIX)) {
+    if (k && k.startsWith(PREFIX) && k !== STORAGE_KEYS.vault) {
       try {
         data[k] = JSON.parse(localStorage.getItem(k) || 'null');
       } catch {
         data[k] = localStorage.getItem(k);
       }
+    }
+  }
+  const vaultSk = getVaultSkHex();
+  if (vaultSk) {
+    data[STORAGE_KEYS.skHex] = vaultSk;
+  }
+  for (const [mint, proofs] of Object.entries(getAllVaultProofsMap())) {
+    if (Array.isArray(proofs) && proofs.length > 0) {
+      data[`${PROOFS_PREFIX}${mint}`] = proofs;
     }
   }
   return data;
@@ -180,23 +204,36 @@ export async function importBackupFile(jsonText: string, password?: string): Pro
   if (parsed?.app !== 'MandaGrana' || !parsed.data || typeof parsed.data !== 'object') {
     throw new Error('Este arquivo não é uma cópia de segurança válida do MandaGrana.');
   }
-  if (typeof parsed.data[STORAGE_KEYS.skHex] !== 'string') {
+  const importedSk = parsed.data[STORAGE_KEYS.skHex];
+  if (typeof importedSk !== 'string') {
     throw new Error('Cópia de segurança incompleta: conta não encontrada.');
   }
+
+  clearVault();
   const toRemove: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
     if (k && k.startsWith(PREFIX)) toRemove.push(k);
   }
   for (const k of toRemove) localStorage.removeItem(k);
+
   for (const [k, v] of Object.entries(parsed.data)) {
-    if (k.startsWith(PREFIX)) {
-      localStorage.setItem(k, JSON.stringify(v));
+    if (!k.startsWith(PREFIX) || k === STORAGE_KEYS.vault) continue;
+    if (k === STORAGE_KEYS.skHex) {
+      setVaultSkHex(String(v));
+      continue;
     }
+    if (k.startsWith(PROOFS_PREFIX) && Array.isArray(v)) {
+      setVaultProofs(k.slice(PROOFS_PREFIX.length), v);
+      continue;
+    }
+    localStorage.setItem(k, JSON.stringify(v));
   }
+  await flushVaultWrites();
 }
 
 export function clearAllLocalData(): void {
+  clearVault();
   const toRemove: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);

@@ -12,6 +12,8 @@ export interface AppLockConfig {
   pinHash: string;
   biometryEnabled: boolean;
   webCredentialId?: string;
+  autoLockSeconds?: number; // 0 = immediate, 45 = default, 180 = 3m, 300 = 5m, -1 = only on launch
+  requireAuthForActions?: boolean; // default true when lock enabled
 }
 
 interface LockAttemptsState {
@@ -218,6 +220,7 @@ export async function savePinAndBiometryLock(
     }
   }
 
+  const prev = getAppLockConfig();
   const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
   const hash = await hashPin(pin, salt);
   const cfg: AppLockConfig = {
@@ -226,10 +229,41 @@ export async function savePinAndBiometryLock(
     pinHash: hash,
     biometryEnabled: finalBiometry,
     webCredentialId,
+    autoLockSeconds: prev?.autoLockSeconds ?? 45,
+    requireAuthForActions: prev?.requireAuthForActions ?? true,
   };
   lsSet(STORAGE_KEYS.appLock, cfg);
   lsSet(STORAGE_KEYS.appLockAttempts, { failedCount: 0, lockUntil: 0 });
   return cfg;
+}
+
+export function updateLockPreferences(prefs: {
+  autoLockSeconds?: number;
+  requireAuthForActions?: boolean;
+}): AppLockConfig | null {
+  const cfg = getAppLockConfig();
+  if (!cfg) return null;
+  const next: AppLockConfig = {
+    ...cfg,
+    ...(prefs.autoLockSeconds !== undefined ? { autoLockSeconds: prefs.autoLockSeconds } : {}),
+    ...(prefs.requireAuthForActions !== undefined
+      ? { requireAuthForActions: prefs.requireAuthForActions }
+      : {}),
+  };
+  lsSet(STORAGE_KEYS.appLock, next);
+  return next;
+}
+
+export function getAutoLockSeconds(): number {
+  const cfg = getAppLockConfig();
+  if (!cfg) return -1;
+  return typeof cfg.autoLockSeconds === 'number' ? cfg.autoLockSeconds : 45;
+}
+
+export function shouldConfirmSensitiveAction(): boolean {
+  const cfg = getAppLockConfig();
+  if (!cfg) return false;
+  return cfg.requireAuthForActions !== false;
 }
 
 export async function toggleBiometryOnExistingLock(
